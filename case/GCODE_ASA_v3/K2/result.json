@@ -1,0 +1,27 @@
+{
+	"error_string": "Success.",
+	"export_time": 1,
+	"layer_height": 0.20000000298023224,
+	"plate_index": 0,
+	"prepare_time": 0,
+	"return_code": 0,
+	"sliced_plates": [
+		{
+			"id": 1,
+			"sliced_time": 1,
+			"sliced_time_with_cache": 0,
+			"triangle_count": 7840,
+			"warning_message": "It seems object case_base_v3.stl has a floating cantilever. Please re-orient the object or enable support generation."
+		}
+	],
+	"sparse_infill_density": 25.0,
+	"strict_mode": false,
+	"wall_loops": 4,
+	"warnings": [
+		{
+			"class": "slicing_warning_non_critical",
+			"plate_id": 1,
+			"text": "It seems object case_base_v3.stl has a floating cantilever. Please re-orient the object or enable support generation."
+		}
+	]
+}

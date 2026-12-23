@@ -1,0 +1,3 @@
+(fp_lib_table
+  (lib (name "MedidorNivel")(type "KiCad")(uri "${KIPRJMOD}/../kicad/lib/MedidorNivel.pretty")(options "")(descr "Footprints do projeto"))
+)

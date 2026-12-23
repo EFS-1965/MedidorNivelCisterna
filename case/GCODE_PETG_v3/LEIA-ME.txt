@@ -1,0 +1,12 @@
+CASE v3 DO MEDIDOR DE CISTERNA - G-codes em PETG (23/12/2026)
+Fatiador: OrcaSlicer 2.5.3 (CLI), perfis de máquina K2/K1C dos abrigos (config/machine.json).
+PETG: bico 240 °C, mesa PEI texturizada 75 °C na 1ª camada e 70 °C depois, ventilador 20-50 %,
+camada 0,20 mm, 4 perímetros, 5 camadas no topo e 4 no fundo, 25 % de preenchimento (grade), sem suporte e sem brim.
+
+  K2/case_base_v3_K2_PETG_0.20mm.gcode            base (fundo na mesa, abertura para cima)   3h08   75 g
+  K1C/case_tampa_tampao_v3_K1C_PETG_0.20mm.gcode  tampa (face externa na mesa) + tampão USB   1h31   29 g
+
+K2: o início tem T0 = slot A do CFS (PETG preto em 23/12). Se o PETG mudar de slot, troque o T0.
+K1C: o início tem T0, do perfil oficial. Se ela parar com "Unknown command T0", apague essa linha.
+Miniaturas e printer_settings_id ajustados por config/posprocessar.py (só comentários mudam).
+Os STL em ../ foram virados 180° nesta data: antes a base saía com a borda aberta na mesa e a tampa sobre os pinos.

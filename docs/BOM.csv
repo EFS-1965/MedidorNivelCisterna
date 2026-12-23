@@ -1,0 +1,15 @@
+Qtd,Referencias,Descricao,Footprint
+1,J1,"Borne KF301/MKDS 2 vias passo 5,08 mm","TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal"
+1,F1,Porta-fusivel TR5 + fusivel TR5 T500mA 250V,Fuse:Fuseholder_TR5_Littelfuse_No560_No460
+1,RV1,Varistor 10D471K (disco 10 mm),Varistor:RV_Disc_D12mm_W4.2mm_P7.5mm
+1,PS1,Fonte AC/DC Hi-Link HLK-PM01 5V 600mA,Converter_ACDC:Converter_ACDC_HiLink_HLK-PMxx
+1,C1,"Capacitor eletrolitico 100uF 16V 6,3x11 mm",Capacitor_THT:CP_Radial_D6.3mm_P2.50mm
+1,U2,"Modulo buck Mini360 (MP2307) ajustado para 3,30 V",MedidorNivel:Mini360_MP2307
+1,C2,"Capacitor eletrolitico 100uF 10V+ 6,3x11 mm",Capacitor_THT:CP_Radial_D6.3mm_P2.50mm
+1,C3,Capacitor ceramico 100nF 0805,Capacitor_SMD:C_0805_2012Metric
+1,JP1,Jumper de solda (aberto),Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm
+1,U1,ESP32-C3 SuperMini + 2 barras de pinos 1x8,MedidorNivel:ESP32-C3_SuperMini_TH
+1,R1,Resistor 1k 0805,Resistor_SMD:R_0805_2012Metric
+1,R2,Resistor 2k 0805 (2k0 E24),Resistor_SMD:R_0805_2012Metric
+1,J2,"Barra de pinos macho 1x4 2,54 mm",Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical
+4,H1 H2 H3 H4,Furo M3 (parafuso M3x6 autoatarraxante/plastico),MountingHole:MountingHole_3.2mm_M3

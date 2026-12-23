@@ -1,0 +1,10 @@
+** Drc report for /home/Elias/Projetos/MedidorNivelCisterna/kicad_perfurada/MedidorNivel_perfurada.kicad_pcb **
+** Created on 2026-12-22 14:27:53 **
+
+** Found 0 DRC violations **
+
+** Found 0 unconnected pads **
+
+** Found 0 Footprint errors **
+
+** End of Report **

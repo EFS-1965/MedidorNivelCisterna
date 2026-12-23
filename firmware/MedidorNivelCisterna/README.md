@@ -1,0 +1,54 @@
+# Firmware — Medidor de nível de cisterna
+
+ESP32-C3 SuperMini + HC-SR04. O ESP32 **apenas coleta e envia**: a cada 5
+minutos faz a mediana de 7 disparos e envia a distância ao espelho da
+água para o servidor (ver `server/`). A exibição (nível em cm/% e gráfico
+das últimas 24 h) fica no servidor.
+
+## Pinos
+
+| Sinal | GPIO | Pino no SuperMini |
+|---|---|---|
+| TRIG | 7 | D7 |
+| ECHO | 10 | D10 |
+
+Vale para as versões **perfurada** e **v3**. A PCB fabricada usa
+TRIG = GPIO3 e ECHO = GPIO4 (divisor R1 = 1k / R2 = 2k no ECHO): para
+gravar a PCB, altere `TRIG_PIN`/`ECHO_PIN` no `.ino`.
+
+## Configuração
+
+1. Cadastre o sensor no servidor (gera o token do dispositivo):
+
+   ```bash
+   python3 -m backend.app.admin sensor-add cisterna-1 150.0
+   ```
+
+   O `150.0` é a altura do sensor acima do fundo da cisterna, em cm.
+
+2. Copie `secrets.h.example` para `secrets.h` e preencha WiFi, URL do
+   servidor e o token. O `secrets.h` está no `.gitignore` — nunca
+   compartilhe nem faça commit dele.
+
+3. Compile e grave:
+
+   ```bash
+   arduino-cli compile --fqbn esp32:esp32:nologo_esp32c3_super_mini firmware/MedidorNivelCisterna
+   arduino-cli upload --fqbn esp32:esp32:nologo_esp32c3_super_mini -p /dev/ttyACM0 firmware/MedidorNivelCisterna
+   ```
+
+   Para HTTPS (produção), compile com
+   `--build-property "compiler.cpp.extra_flags=-DUSE_HTTPS"`: o
+   certificado raiz ISRG Root X1 vem embutido em `certificates.h` e o
+   cliente valida a cadeia do servidor.
+
+## Comportamento
+
+- 7 disparos por ciclo; usa-se a **mediana**, descartando ecos espúrios
+  de paredes, canos ou boia.
+- `pulseIn` com timeout de 30 ms (~5,15 m): sem eco, não envia nada
+  (e não inventa nível).
+- Se o WiFi cair, reconecta no próximo ciclo; leitura sem WiFi é
+  descartada (sem fila local nesta versão).
+- O ECHO passa pelo divisor 1k/2k (perfurada/v3), então o ESP32 nunca
+  vê os 5 V do sensor. Confirme que o divisor está montado antes de ligar.

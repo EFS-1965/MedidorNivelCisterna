@@ -1,0 +1,31 @@
+services:
+  medidor:
+    build:
+      context: .
+    image: medidor-nivel:local
+    container_name: medidor-nivel
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8020:8000"
+    environment:
+      MEDIDOR_DATA_DIR: /var/lib/medidor
+      MEDIDOR_SECURE_COOKIES: "1"
+    volumes:
+      - medidor_data:/var/lib/medidor
+    cpus: "0.5"
+    mem_limit: 256m
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  medidor_data:
+    name: medidor_data

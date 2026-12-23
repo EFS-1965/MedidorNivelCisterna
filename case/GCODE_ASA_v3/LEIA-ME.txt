@@ -1,0 +1,11 @@
+CASE v3 DO MEDIDOR DE CISTERNA - G-codes em ASA (23/12/2026)
+Fatiador: OrcaSlicer 2.5.3 (CLI), perfis K2/K1C e "Generic ASA ajustado" dos abrigos (config/).
+ASA: bico 260 °C, mesa 95 °C na 1ª camada e 90 °C depois, ventilador até 40 %, sem controle de câmara,
+camada 0,20 mm, 4 perímetros, 5 camadas no topo e 4 no fundo, 25 % de preenchimento, sem suporte, brim externo de 5 mm.
+
+  K2/case_base_v3_K2_ASA_0.20mm.gcode            base (fundo na mesa)                 3h25   65 g   T2 = slot C (ASA)
+  K1C/case_tampa_tampao_v3_K1C_ASA_0.20mm.gcode  tampa (face externa na mesa) + tampão 1h40   26 g
+
+K2: a linha 35 foi trocada de T0 para T2 (ASA no slot C; o slot A tem PETG).
+Enviados por rede e iniciados em 23/12/2026: K2 pelo Moonraker, K1C pelo websocket da porta 9999.
+A pasta ../GCODE_PETG_v3 tem a versão em PETG, não usada.

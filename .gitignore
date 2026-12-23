@@ -1,0 +1,27 @@
+# Credenciais locais - nunca commitar
+firmware/**/secrets.h
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node
+node_modules/
+frontend/dist/
+server/frontend/dist/
+
+# Banco de dados local
+runtime/
+*.sqlite3
+*.sqlite3-*
+*.db
+
+# Build Arduino
+build/
+
+# IDE / SO
+.DS_Store
+.idea/
+.vscode/

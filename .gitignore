@@ -25,3 +25,7 @@ build/
 .DS_Store
 .idea/
 .vscode/
+
+# Artefatos de build do Vite (gerados pelo tsc -b)
+server/frontend/vite.config.js
+server/frontend/vite.config.d.ts

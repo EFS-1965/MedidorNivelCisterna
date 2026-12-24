@@ -135,7 +135,7 @@ def ingest_reading(
     x_firmware_version: int | None = Header(default=None, ge=0, lt=10**9),
 ):
     try:
-        reading = store.insert_reading(sensor, data.distance_cm)
+        reading = store.insert_reading(sensor, data.distance_cm, chip_temp_c=data.chip_temp_c)
     except store.InvalidReadingError as exc:
         raise HTTPException(422, str(exc)) from exc
     except store.DuplicateReadingError as exc:

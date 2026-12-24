@@ -142,6 +142,8 @@ def initialize_database() -> None:
         for name, definition in SETTINGS_COLUMNS.items():
             if name not in existing:
                 connection.execute(f"ALTER TABLE sensors ADD COLUMN {name} {definition}")
+        if "chip_temp_c" not in {row["name"] for row in connection.execute("PRAGMA table_info(readings)")}:
+            connection.execute("ALTER TABLE readings ADD COLUMN chip_temp_c REAL")
 
 
 # --- Senhas e sessoes (padrao scrypt + token hasheado, como no BombaWeb) ---
@@ -424,19 +426,25 @@ def _row_to_reading(row: sqlite3.Row, sensor: dict) -> dict:
         "level_state": level_state,
         "volume_liters": None if capacity is None else round(fraction * capacity, 1),
         "sensor_height_cm": height_cm,
+        "chip_temp_c": row["chip_temp_c"],
         "measured_at": _parse_iso(row["measured_at"]),
         "received_at": _parse_iso(row["received_at"]),
     }
 
 
-def insert_reading(sensor: dict, distance_cm: float, measured_at: datetime | None = None) -> dict:
+def insert_reading(
+    sensor: dict,
+    distance_cm: float,
+    measured_at: datetime | None = None,
+    chip_temp_c: float | None = None,
+) -> dict:
     distance = _validate_distance(distance_cm)
     measured = (measured_at or _now()).astimezone(timezone.utc)
     with connect() as connection:
         try:
             connection.execute(
-                "INSERT INTO readings (sensor_id, distance_cm, measured_at, received_at) VALUES (?, ?, ?, ?)",
-                (sensor["sensor_id"], distance, _iso(measured), _iso(_now())),
+                "INSERT INTO readings (sensor_id, distance_cm, measured_at, received_at, chip_temp_c) VALUES (?, ?, ?, ?, ?)",
+                (sensor["sensor_id"], distance, _iso(measured), _iso(_now()), chip_temp_c),
             )
         except sqlite3.IntegrityError as exc:
             raise DuplicateReadingError("Leitura duplicada para o mesmo instante.") from exc

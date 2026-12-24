@@ -90,12 +90,16 @@ class StoreTests(unittest.TestCase):
                 "CREATE TABLE sensors (id INTEGER PRIMARY KEY, sensor_id TEXT NOT NULL UNIQUE,"
                 " token_hash TEXT NOT NULL UNIQUE, height_cm REAL NOT NULL,"
                 " created_at TEXT NOT NULL, last_received_at TEXT);"
+                "CREATE TABLE readings (id INTEGER PRIMARY KEY, sensor_id TEXT NOT NULL,"
+                " distance_cm REAL NOT NULL, measured_at TEXT NOT NULL, received_at TEXT NOT NULL,"
+                " UNIQUE(sensor_id, measured_at));"
                 "INSERT INTO sensors VALUES (1, 'antigo', 'x', 150.0, '2026-01-01T00:00:00Z', NULL);"
             )
         store.initialize_database()
         store.initialize_database()
         sensor = store.get_sensor("antigo")
         self.assertEqual((sensor["min_level_cm"], sensor["max_level_cm"], sensor["stale_minutes"]), (0, 150.0, 10))
+        self.assertIsNone(store.insert_reading(sensor, 50.0)["chip_temp_c"])
 
     def test_set_password_closes_sessions(self):
         store.create_user("elias", "senha-segura-123")

@@ -11,6 +11,7 @@ export type LevelReading = {
   level_state: 'low' | 'normal' | 'high'
   volume_liters: number | null
   sensor_height_cm: number
+  chip_temp_c: number | null
   measured_at: string
   received_at: string
 }

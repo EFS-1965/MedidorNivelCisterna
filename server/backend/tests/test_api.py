@@ -165,6 +165,15 @@ class ApiTests(unittest.TestCase):
         response = self.client.post("/api/readings", json={"distance_cm": 42.0})
         self.assertEqual(response.status_code, 401)
 
+    def test_chip_temperature_is_optional(self):
+        headers = {"Authorization": f"Bearer {store.create_sensor('cisterna-1', 150.0)}"}
+        self._register()
+        bad = self.client.post("/api/readings", json={"distance_cm": 42.0, "chip_temp_c": 200}, headers=headers)
+        self.assertEqual(bad.status_code, 422)
+        good = self.client.post("/api/readings", json={"distance_cm": 42.0, "chip_temp_c": 27.3}, headers=headers)
+        self.assertEqual(good.status_code, 201)
+        self.assertEqual(self.client.get("/api/level").json()["chip_temp_c"], 27.3)
+
     def test_reading_invalid_distance_returns_422(self):
         token = store.create_sensor("cisterna-1", 150.0)
         response = self.client.post(

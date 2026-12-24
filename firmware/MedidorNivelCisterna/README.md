@@ -1,10 +1,21 @@
 # Firmware — Medidor de nível de cisterna
 
-ESP32-C3 SuperMini + HC-SR04. O ESP32 **apenas coleta e envia**: mede a cada
-~4 s (35 disparos) e envia a distância ao espelho da água para o
-servidor (ver `server/`) a cada 5 minutos, ou na hora se ela mudar 5 cm ou
-mais em duas medições seguidas. A exibição (nível em cm/% e gráfico
-das últimas 24 h) fica no servidor.
+ESP32-C3 SuperMini + HC-SR04. O ESP32 **apenas coleta e envia**; a exibição
+(nível em cm/% e gráfico das últimas 24 h) fica no servidor (ver `server/`).
+
+Para economizar energia, a placa dorme (deep sleep) e, a cada **1 minuto**:
+
+1. acorda e lê a temperatura do chip, ainda perto da ambiente;
+2. mede a distância ao espelho da água (35 disparos), com o WiFi desligado;
+3. só liga o WiFi e envia se a distância mudou 5 cm ou mais, ou se já se
+   passaram **5 minutos** do último envio;
+4. verifica se há firmware novo e volta a dormir.
+
+Nos **2 minutos** após ligar na energia ou reiniciar, a placa fica acordada
+e mede sem parar: é a hora de instalar o sensor ou usar a porta USB, que
+some enquanto ela dorme. Se a porta não aparecer, desligue e ligue a placa.
+
+A temperatura do chip é só para observação: ainda não corrige a medida.
 
 ## Pinos
 

@@ -1,6 +1,8 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <esp_sleep.h>
+#include <sys/time.h>
 #if defined(USE_HTTPS)
 #include <WiFiClientSecure.h>
 #include <HTTPUpdate.h>
@@ -9,7 +11,7 @@
 #endif
 
 // Versao do firmware: aumente a cada publicacao (firmware/publicar_ota.sh).
-#define FIRMWARE_VERSION 5
+#define FIRMWARE_VERSION 7
 #define TEXTO_(x) #x
 #define TEXTO(x) TEXTO_(x)
 // O servidor le a versao nesta marca, dentro do proprio binario.
@@ -27,9 +29,14 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 // distancia ate a superficie da agua. O servidor converte para nivel usando
 // a altura cadastrada para o sensor (ver server/backend/app/admin.py).
 //
-// O ESP32 apenas coleta e envia: mede a distancia a cada ~4 s (media dos
-// 50% centrais de NUM_AMOSTRAS disparos) e faz POST /api/readings com o token do dispositivo
-// a cada INTERVALO_ENVIO_MS, ou antes se o nivel mudar MUDANCA_CM. A exibicao fica no servidor (server/).
+// Ciclo: acorda do deep sleep a cada ACORDAR_S, le a temperatura do chip
+// (ainda frio), mede a distancia (media dos 50% centrais de NUM_AMOSTRAS
+// disparos) e so liga o WiFi para enviar se o nivel mudou MUDANCA_CM ou se ja
+// passou INTERVALO_ENVIO_S. Envia com POST /api/readings e o token do
+// dispositivo. A exibicao fica no servidor (server/).
+//
+// Ao ligar na energia (ou reiniciar), fica acordado MANUTENCAO_MS, medindo sem
+// parar: serve para instalar o sensor e gravar por USB.
 // ---------------------------------------------------------------------------
 
 #include "secrets.h"  // WIFI_SSID, WIFI_PASSWORD, SERVER_URL, DEVICE_TOKEN
@@ -41,10 +48,13 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 #define MIN_AMOSTRAS_VALIDAS 20  // menos ecos que isso: leitura descartada
 #define INTERVALO_DISPARO_MS 60  // entre disparos (minimo recomendado: 60 ms)
 #define TIMEOUT_US 30000UL      // ~5,15 m (faixa maxima do HC-SR04)
-#define INTERVALO_ENVIO_MS 300000UL  // 5 min entre envios ao servidor
-#define INTERVALO_MEDICAO_MS 2000UL  // pausa entre medicoes
+#define ACORDAR_S 60             // periodo entre medicoes, dormindo no intervalo
+#define INTERVALO_ENVIO_S 300    // 5 min entre envios ao servidor
+#define MANUTENCAO_MS 120000UL   // acordado apos ligar na energia
+#define INTERVALO_MEDICAO_MS 2000UL  // pausa entre medicoes quando acordado
 #define MUDANCA_CM 5.0f          // mudanca que antecipa o envio
 #define WIFI_TIMEOUT_MS 20000UL  // tempo maximo para conectar ao WiFi
+#define WIFI_RAPIDO_MS 8000UL    // idem, no AP ja conhecido (sem varredura)
 #define HTTP_TIMEOUT_MS 10000UL
 // Apos uma atualizacao, prazo para enviar uma leitura com sucesso. Sem isso,
 // a placa volta sozinha a versao anterior.
@@ -56,6 +66,26 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 #if defined(USE_HTTPS)
 #include "certificates.h"
 #endif
+
+// Memoria que sobrevive ao deep sleep (zerada ao ligar na energia).
+RTC_DATA_ATTR static bool jaTentouEnviar = false;
+RTC_DATA_ATTR static bool ultimoEnvioOk = false;
+RTC_DATA_ATTR static int64_t ultimaTentativaS = 0;
+RTC_DATA_ATTR static float ultimaEnviada = -1.0f;
+RTC_DATA_ATTR static bool apConhecido = false;
+RTC_DATA_ATTR static int32_t apCanal = 0;
+RTC_DATA_ATTR static uint8_t apBssid[6] = {0};
+
+static bool acordouDoSono = false;
+static float temperaturaChip = NAN;  // so valida ao acordar do deep sleep
+
+// Relogio que continua contando durante o deep sleep (sem data real).
+static int64_t agoraS()
+{
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    return tv.tv_sec;
+}
 
 static uint32_t pulseMicros()
 {
@@ -147,8 +177,38 @@ static void desligarWifi()
     delay(300);
 }
 
+static bool aguardarConexao(uint32_t limiteMs)
+{
+    uint32_t inicio = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - inicio < limiteMs) {
+        delay(100);
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        return false;
+    }
+    apCanal = WiFi.channel();
+    memcpy(apBssid, WiFi.BSSID(), sizeof(apBssid));
+    apConhecido = true;
+    Serial.printf("WiFi conectado em %lu ms: %s\n", (unsigned long)(millis() - inicio),
+                  WiFi.localIP().toString().c_str());
+    return true;
+}
+
 static bool conectarWifi()
 {
+    // Atalho: direto no ultimo AP, sem varredura. Se ele mudou de canal ou
+    // sumiu, segue para a conexao completa abaixo.
+    if (apConhecido) {
+        apConhecido = false;
+        configurarSta();
+        WiFi.setScanMethod(WIFI_FAST_SCAN);
+        WiFi.begin(WIFI_SSID, WIFI_PASSWORD, apCanal, apBssid);
+        if (aguardarConexao(WIFI_RAPIDO_MS)) {
+            return true;
+        }
+        Serial.println("[WIFI] AP conhecido nao respondeu; varrendo.");
+    }
+
     // Scan previo: so tenta conectar se o SSID estiver visivel (padrao do
     // gateway PhytoFlow). A varredura exige o radio livre.
     configurarSta();
@@ -181,14 +241,7 @@ static bool conectarWifi()
     configurarSta();
     desligarWifi();
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    uint32_t inicio = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - inicio < WIFI_TIMEOUT_MS) {
-        delay(500);
-        Serial.print('.');
-    }
-    Serial.println();
-    if (WiFi.status() == WL_CONNECTED) {
-        Serial.printf("WiFi conectado: %s\n", WiFi.localIP().toString().c_str());
+    if (aguardarConexao(WIFI_TIMEOUT_MS)) {
         return true;
     }
     Serial.printf("WiFi nao conectou (status %d)\n", (int)WiFi.status());
@@ -270,10 +323,14 @@ static void atualizarFirmware(uint32_t versao)
 }
 #endif
 
-static void enviarLeitura(float distanciaCm)
+static bool enviarLeitura(float distanciaCm)
 {
     String url = String(SERVER_URL) + "/api/readings";
-    String body = "{\"distance_cm\":" + String(distanciaCm, 1) + "}";
+    String body = "{\"distance_cm\":" + String(distanciaCm, 1);
+    if (!isnan(temperaturaChip)) {
+        body += ",\"chip_temp_c\":" + String(temperaturaChip, 1);
+    }
+    body += "}";
 #if defined(USE_HTTPS)
     WiFiClientSecure cliente;
     cliente.setCACert(ISRG_ROOT_X1_PEM);
@@ -305,10 +362,31 @@ static void enviarLeitura(float distanciaCm)
         Serial.printf("Falha ao enviar (HTTP %d): %s\n", codigo, detalhe.c_str());
     }
     http.end();
+    return codigo == 201;
+}
+
+static void dormir()
+{
+    if (WiFi.getMode() != WIFI_OFF) {
+        WiFi.disconnect(true);
+    }
+    // Desconta o tempo acordado, para manter o periodo de ACORDAR_S.
+    uint32_t acordadoMs = acordouDoSono ? millis() : 0;
+    uint32_t dormirMs = ACORDAR_S * 1000UL;
+    dormirMs = acordadoMs + 1000UL < dormirMs ? dormirMs - acordadoMs : 1000UL;
+    Serial.printf("Dormindo %lu s\n", (unsigned long)(dormirMs / 1000));
+    Serial.flush();
+    esp_sleep_enable_timer_wakeup((uint64_t)dormirMs * 1000ULL);
+    esp_deep_sleep_start();
 }
 
 void setup()
 {
+    acordouDoSono = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+    if (acordouDoSono) {
+        // Antes de tudo: o chip ainda esta perto da temperatura ambiente.
+        temperaturaChip = temperatureRead();
+    }
     Serial.begin(115200);
     delay(200);
     pinMode(TRIG_PIN, OUTPUT);
@@ -317,55 +395,58 @@ void setup()
     Serial.println();
     Serial.println("Medidor de nivel de cisterna (HC-SR04, TRIG=D7, ECHO=D10)");
     Serial.println(MARCA_VERSAO);
+    if (acordouDoSono) {
+        Serial.printf("Temperatura do chip ao acordar: %.1f C\n", temperaturaChip);
+    }
 #if defined(USE_HTTPS)
     verificarEstadoOta();
 #endif
-    // A conexao WiFi fica no loop(): uma tentativa por ciclo.
 }
 
 void loop()
 {
-    static bool primeiroCiclo = true;
-    static uint32_t ultimoCiclo = 0;
-    static float anterior = -1.0f;       // medicao anterior (-1 = invalida)
-    static float ultimaEnviada = -1.0f;
-
     float distanciaCm = distanciaMediaCentralCm();
     bool valida = distanciaCm >= 0.0f;
-    bool cicloVencido = primeiroCiclo || millis() - ultimoCiclo >= INTERVALO_ENVIO_MS;
-    // Envio antecipado: o nivel mudou e a medicao seguinte confirmou.
-    bool mudou = valida && anterior >= 0.0f && ultimaEnviada >= 0.0f
-                 && fabsf(distanciaCm - ultimaEnviada) >= MUDANCA_CM
-                 && fabsf(distanciaCm - anterior) < MUDANCA_CM;
-
-    if (!valida && (cicloVencido || anterior >= 0.0f)) {
+    if (!valida) {
         Serial.println("Leitura invalida: ecos insuficientes (timeout)");
     }
-    anterior = distanciaCm;
 
-    if (cicloVencido) {
-        primeiroCiclo = false;
-        ultimoCiclo = millis();
-        if (WiFi.status() != WL_CONNECTED) {
-            conectarWifi();  // uma tentativa por ciclo
-        }
+    // Tolerancia de meio periodo: o relogio do sono varia um pouco.
+    bool envioVencido = !jaTentouEnviar
+        || agoraS() - ultimaTentativaS >= INTERVALO_ENVIO_S - ACORDAR_S / 2;
+    // Envio antecipado: o nivel mudou e uma segunda medicao confirma. Se o
+    // ultimo envio falhou, espera o prazo normal, para poupar energia.
+    bool mudou = false;
+    if (valida && !envioVencido && ultimoEnvioOk
+        && fabsf(distanciaCm - ultimaEnviada) >= MUDANCA_CM) {
+        float confirmacao = distanciaMediaCentralCm();
+        mudou = confirmacao >= 0.0f && fabsf(confirmacao - distanciaCm) < MUDANCA_CM;
     }
-    if (valida && (cicloVencido || mudou)) {
-        if (WiFi.status() == WL_CONNECTED) {
-            enviarLeitura(distanciaCm);
+
+    if (valida && (envioVencido || mudou)) {
+        jaTentouEnviar = true;
+        ultimaTentativaS = agoraS();
+        ultimoEnvioOk = (WiFi.status() == WL_CONNECTED || conectarWifi())
+            && enviarLeitura(distanciaCm);
+        if (ultimoEnvioOk) {
             ultimaEnviada = distanciaCm;
-        } else if (cicloVencido) {
-            Serial.printf("WiFi offline; leitura de %.1f cm nao enviada\n", distanciaCm);
         }
+#if defined(USE_HTTPS)
+        if (ultimoEnvioOk && versaoOferecida > 0) {
+            atualizarFirmware(versaoOferecida);  // reinicia se instalar
+        }
+        versaoOferecida = 0;
+#endif
     }
+
+    bool podeDormir = acordouDoSono || millis() >= MANUTENCAO_MS;
 #if defined(USE_HTTPS)
     reverterSePrazoVencido();
-    // So nos envios de ciclo, para uma falha nao repetir a cada mudanca.
-    if (cicloVencido && versaoOferecida > 0) {
-        uint32_t versao = versaoOferecida;
-        versaoOferecida = 0;
-        atualizarFirmware(versao);
-    }
+    // Acordar e um reinicio: dormir antes de confirmar desfaria a atualizacao.
+    podeDormir = podeDormir && !aguardandoConfirmacao;
 #endif
+    if (podeDormir) {
+        dormir();
+    }
     delay(INTERVALO_MEDICAO_MS);
 }

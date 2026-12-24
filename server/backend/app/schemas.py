@@ -15,6 +15,8 @@ class ReadingInput(BaseModel):
     # Distancia medida pelo HC-SR04 entre o sensor e o espelho da agua (cm).
     # O servidor converte para nivel usando a altura configurada.
     distance_cm: float = Field(gt=0, le=520)
+    # Temperatura do chip ao acordar do deep sleep; so para observacao.
+    chip_temp_c: float | None = Field(default=None, ge=-40, le=125)
 
 
 class SettingsInput(BaseModel):
@@ -38,6 +40,7 @@ class LevelResponse(BaseModel):
     level_state: Literal["low", "normal", "high"]
     volume_liters: float | None = None
     sensor_height_cm: float
+    chip_temp_c: float | None = None
     measured_at: datetime
     received_at: datetime
 

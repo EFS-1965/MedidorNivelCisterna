@@ -3,23 +3,24 @@ import type { HistoryPoint } from './types'
 
 type Props = {
   points: HistoryPoint[]
-  heightCm: number
+  minLevelCm: number
+  maxLevelCm: number
   width?: number
   height?: number
 }
 
-const PADDING = { top: 12, right: 12, bottom: 28, left: 44 }
+const PADDING = { top: 12, right: 12, bottom: 28, left: 60 }
 
-export default function LevelChart({ points, heightCm, width = 720, height = 260 }: Props) {
+export default function LevelChart({ points, minLevelCm, maxLevelCm, width = 720, height = 260 }: Props) {
   const { polyline, area, ticks, times, min, max } = useMemo(() => {
     const innerW = width - PADDING.left - PADDING.right
     const innerH = height - PADDING.top - PADDING.bottom
     if (points.length === 0) {
-      return { polyline: '', area: '', ticks: [] as number[], times: [] as string[], min: 0, max: heightCm }
+      return { polyline: '', area: '', ticks: [] as number[], times: [] as string[], min: 0, max: maxLevelCm }
     }
     const values = points.map((p) => p.level_cm)
-    const min = Math.max(0, Math.min(...values) - heightCm * 0.05)
-    const max = Math.min(heightCm, Math.max(...values) + heightCm * 0.05)
+    const min = Math.max(0, Math.min(...values) - maxLevelCm * 0.05)
+    const max = Math.max(...values) + maxLevelCm * 0.05
     const span = Math.max(max - min, 1)
     const xFor = (i: number) =>
       points.length === 1
@@ -33,7 +34,7 @@ export default function LevelChart({ points, heightCm, width = 720, height = 260
       new Date(p.received_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
     )
     return { polyline, area, ticks, times, min, max }
-  }, [points, heightCm, width, height])
+  }, [points, maxLevelCm, width, height])
 
   if (points.length === 0) {
     return (
@@ -55,6 +56,15 @@ export default function LevelChart({ points, heightCm, width = 720, height = 260
         </g>
       ))}
       <polygon points={area} className="chart-area" />
+      {[
+        { value: minLevelCm, label: 'mínimo' },
+        { value: maxLevelCm, label: 'máximo' },
+      ].filter(({ value }) => value > 0 && value >= min && value <= max).map(({ value, label }) => (
+        <g key={label}>
+          <line x1={PADDING.left} x2={width - PADDING.right} y1={tickY(value)} y2={tickY(value)} className="limit-line" />
+          <text x={width - PADDING.right} y={tickY(value) - 4} textAnchor="end" className="axis-label">{label}</text>
+        </g>
+      ))}
       <polyline points={polyline} className="chart-line" fill="none" />
       <text x={PADDING.left} y={height - 6} className="axis-label">{times[0]}</text>
       <text x={width / 2} y={height - 6} textAnchor="middle" className="axis-label">{times[1]}</text>

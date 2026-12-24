@@ -10,6 +10,7 @@ services:
     environment:
       MEDIDOR_DATA_DIR: /var/lib/medidor
       MEDIDOR_SECURE_COOKIES: "1"
+      MEDIDOR_COOKIE_PATH: "/cisterna/"
     volumes:
       - medidor_data:/var/lib/medidor
     cpus: "0.5"

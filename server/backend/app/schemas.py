@@ -6,11 +6,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-class UserRegistrationInput(BaseModel):
-    username: str = Field(min_length=3, max_length=32)
-    password: str = Field(min_length=8, max_length=128)
-
-
 class LoginInput(BaseModel):
     username: str = Field(min_length=3, max_length=32)
     password: str = Field(min_length=8, max_length=128)
@@ -22,11 +17,26 @@ class ReadingInput(BaseModel):
     distance_cm: float = Field(gt=0, le=520)
 
 
+class SettingsInput(BaseModel):
+    # Limites entre os campos sao validados em store.update_settings.
+    height_cm: float = Field(allow_inf_nan=False)
+    min_level_cm: float = Field(allow_inf_nan=False)
+    max_level_cm: float = Field(allow_inf_nan=False)
+    capacity_liters: float | None = Field(default=None, allow_inf_nan=False)
+    stale_minutes: int
+
+
+class SettingsResponse(SettingsInput):
+    sensor_id: str
+
+
 class LevelResponse(BaseModel):
     sensor_id: str
     distance_cm: float
     level_cm: float
     level_percent: float
+    level_state: Literal["low", "normal", "high"]
+    volume_liters: float | None = None
     sensor_height_cm: float
     measured_at: datetime
     received_at: datetime
@@ -37,6 +47,8 @@ class HistoryPoint(BaseModel):
     distance_cm: float
     level_cm: float
     level_percent: float
+    level_state: Literal["low", "normal", "high"]
+    volume_liters: float | None = None
     measured_at: datetime
     received_at: datetime
 

@@ -57,7 +57,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(reading["distance_cm"], 25.8)
         self.assertEqual(reading["level_cm"], 124.2)
         self.assertEqual(reading["level_percent"], 82.8)
-        latest = store.latest_reading("cisterna-1", 150.0)
+        latest = store.latest_reading(sensor)
         self.assertEqual(latest["level_cm"], 124.2)
 
     def test_level_clamped_at_zero(self):
@@ -66,6 +66,45 @@ class StoreTests(unittest.TestCase):
         reading = store.insert_reading(sensor, 520.0)
         self.assertEqual(reading["level_cm"], 0.0)
         self.assertEqual(reading["level_percent"], 0.0)
+
+    def test_settings_change_level_calculation(self):
+        token = store.create_sensor("cisterna-1", 150.0)
+        store.insert_reading(store.find_sensor_by_token(token), 80.0)
+        sensor = store.update_settings(
+            "cisterna-1", height_cm=180.0, min_level_cm=30.0, max_level_cm=160.0,
+            capacity_liters=8000.0, stale_minutes=15,
+        )
+        reading = store.latest_reading(sensor)
+        self.assertEqual(reading["level_cm"], 100.0)
+        self.assertEqual(reading["level_percent"], 62.5)
+        self.assertEqual(reading["volume_liters"], 5000.0)
+        self.assertEqual(reading["level_state"], "normal")
+        self.assertEqual(store.insert_reading(sensor, 160.0, datetime(2026, 1, 1, tzinfo=timezone.utc))["level_state"], "low")
+        high = store.insert_reading(sensor, 10.0, datetime(2026, 1, 2, tzinfo=timezone.utc))
+        self.assertEqual((high["level_state"], high["level_percent"]), ("high", 100.0))
+
+    def test_old_database_gains_settings_columns(self):
+        with store.connect() as connection:
+            connection.executescript(
+                "DROP TABLE readings; DROP TABLE sensors;"
+                "CREATE TABLE sensors (id INTEGER PRIMARY KEY, sensor_id TEXT NOT NULL UNIQUE,"
+                " token_hash TEXT NOT NULL UNIQUE, height_cm REAL NOT NULL,"
+                " created_at TEXT NOT NULL, last_received_at TEXT);"
+                "INSERT INTO sensors VALUES (1, 'antigo', 'x', 150.0, '2026-01-01T00:00:00Z', NULL);"
+            )
+        store.initialize_database()
+        store.initialize_database()
+        sensor = store.get_sensor("antigo")
+        self.assertEqual((sensor["min_level_cm"], sensor["max_level_cm"], sensor["stale_minutes"]), (0, 150.0, 10))
+
+    def test_set_password_closes_sessions(self):
+        store.create_user("elias", "senha-segura-123")
+        _, raw = store.authenticate_user("elias", "senha-segura-123")
+        self.assertTrue(store.set_password("elias", "senha-nova-1234"))
+        self.assertIsNone(store.get_session(raw))
+        self.assertIsNone(store.authenticate_user("elias", "senha-segura-123"))
+        self.assertIsNotNone(store.authenticate_user("elias", "senha-nova-1234"))
+        self.assertFalse(store.set_password("ninguem", "senha-nova-1234"))
 
     def test_invalid_distance_rejected(self):
         token = store.create_sensor("cisterna-1", 150.0)
@@ -85,7 +124,7 @@ class StoreTests(unittest.TestCase):
                 "UPDATE readings SET received_at = ? WHERE distance_cm = 100.0",
                 (store._iso(datetime.now(timezone.utc) - timedelta(hours=25)),),
             )
-        points = store.history("cisterna-1", 150.0)
+        points = store.history(sensor)
         self.assertEqual(len(points), 1)
         self.assertEqual(points[0]["distance_cm"], 42.0)
 

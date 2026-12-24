@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -25,9 +26,8 @@ class ApiTests(unittest.TestCase):
         self.temporary_directory.cleanup()
 
     def _register(self, username="elias", password="senha-segura-123"):
-        return self.client.post(
-            "/api/auth/register", json={"username": username, "password": password}
-        )
+        store.create_user(username, password)
+        return self._login(username, password)
 
     def _login(self, username="elias", password="senha-segura-123"):
         return self.client.post(
@@ -42,7 +42,7 @@ class ApiTests(unittest.TestCase):
 
     def test_register_login_and_session(self):
         response = self._register()
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, 200)
         self.assertIn("medidor_user_session", response.cookies)
         self.assertEqual(response.json()["username"], "elias")
 
@@ -57,9 +57,37 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(logout.status_code, 204)
         self.assertEqual(self.client.get("/api/auth/session").status_code, 401)
 
-    def test_register_duplicate_returns_409(self):
-        self.assertEqual(self._register().status_code, 201)
-        self.assertEqual(self._register().status_code, 409)
+    def test_session_cookie_uses_configured_path(self):
+        with mock.patch.dict(os.environ, {"MEDIDOR_COOKIE_PATH": "/cisterna/"}):
+            response = self._register()
+            self.assertIn("Path=/cisterna/", response.headers["set-cookie"])
+            logout = self.client.post("/api/auth/logout")
+            self.assertIn("Path=/cisterna/", logout.headers["set-cookie"])
+
+    def test_public_registration_is_closed(self):
+        response = self.client.post(
+            "/api/auth/register", json={"username": "aluno", "password": "senha-segura-123"}
+        )
+        self.assertIn(response.status_code, (404, 405))
+        self.assertEqual(self._login("aluno").status_code, 401)
+
+    def test_settings_require_login_and_validate(self):
+        store.create_sensor("cisterna-1", 150.0)
+        self.assertEqual(self.client.get("/api/settings").status_code, 401)
+        self.assertEqual(self.client.put("/api/settings", json={}).status_code, 401)
+        self._register()
+        data = self.client.get("/api/settings").json()
+        self.assertEqual((data["height_cm"], data["min_level_cm"], data["max_level_cm"]), (150.0, 0, 150.0))
+        valid = {"height_cm": 180, "min_level_cm": 30, "max_level_cm": 160, "capacity_liters": 5000, "stale_minutes": 20}
+        self.assertEqual(self.client.put("/api/settings", json=valid).status_code, 200)
+        invalid = (
+            {"min_level_cm": 160}, {"min_level_cm": -1}, {"max_level_cm": 181},
+            {"height_cm": 521}, {"capacity_liters": 0}, {"stale_minutes": 0},
+        )
+        for change in invalid:
+            with self.subTest(change):
+                self.assertEqual(self.client.put("/api/settings", json={**valid, **change}).status_code, 422)
+        self.assertEqual(self.client.get("/api/settings").json(), {"sensor_id": "cisterna-1", **valid})
 
     def test_reading_ingest_and_level_requires_auth(self):
         token = store.create_sensor("cisterna-1", 150.0)

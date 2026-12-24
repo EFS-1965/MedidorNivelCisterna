@@ -20,10 +20,14 @@ ESP32-C3 (HC-SR04) --WiFi/HTTPS--> POST /api/readings (Bearer token)
 - **Dispositivo**: autentica com token de sensor (gerado no cadastro),
   envia apenas `distance_cm`. O servidor converte para nível usando a
   altura cadastrada.
-- **Usuários**: cadastro/login próprios, senha com scrypt, sessão por cookie
-  HttpOnly. Qualquer usuário cadastrado vê os dados.
+- **Usuários**: contas próprias, criadas só pela linha de comando (não há
+  cadastro público), senha com scrypt, sessão por cookie HttpOnly. Todo
+  usuário vê os dados e pode mudar os parâmetros.
+- **Parâmetros** (botão no painel): altura do sensor, altura máxima (100%) e
+  mínima (alerta) da água, capacidade em litros e prazo do aviso de falta de
+  leitura. Só a distância é gravada, então o histórico é recalculado.
 - **Leituras antigas** (> 24 h) não são exibidas; o estado do sensor fica
-  `ok` (≤ 10 min), `stale` ou `no_data`.
+  `ok`, `stale` (sem leitura há mais de 10 min, ajustável) ou `no_data`.
 
 ## Executar localmente
 
@@ -49,9 +53,46 @@ docker compose up -d --build
 curl http://127.0.0.1:8020/api/health
 ```
 
-A porta é publicada só em `127.0.0.1:8020` — atrás de um proxy reverso
-(Nginx/HestiaCP, como no BombaWeb) com HTTPS. Os modelos persistentes
-estão em `deploy/hestia/`.
+A porta é publicada só em `127.0.0.1:8020`, atrás do Nginx/HestiaCP.
+
+## Publicação no domínio do BombaWeb
+
+O app fica em `https://bombaweb.armazemdedados.net.br/cisterna/`, em
+contêiner e banco próprios. O BombaWeb não é alterado: o modelo HTTPS dele
+já inclui os arquivos `nginx.ssl.conf_*` do domínio. No servidor, com este
+diretório em `/opt/medidor-nivel`:
+
+```bash
+cd /opt/medidor-nivel
+docker compose up -d --build
+curl -fsS http://127.0.0.1:8020/api/health
+
+install -o root -g root -m 0644 deploy/hestia/cisterna.conf \
+  /home/elias/conf/web/bombaweb.armazemdedados.net.br/nginx.ssl.conf_cisterna
+nginx -t && systemctl reload nginx
+curl -fsS https://bombaweb.armazemdedados.net.br/cisterna/api/health
+```
+
+Cadastre o sensor dentro do contêiner:
+
+```bash
+docker exec medidor-nivel python -m backend.app.admin sensor-add cisterna-1 150.0
+```
+
+Crie as contas do painel (a senha é pedida duas vezes, sem aparecer); para
+trocar a senha, use `user-password` no lugar de `user-add`:
+
+```bash
+docker exec -it medidor-nivel python -m backend.app.admin user-add elias
+```
+
+No `secrets.h`, use
+`SERVER_URL "https://bombaweb.armazemdedados.net.br/cisterna"` (sem barra
+final) e compile o firmware com `-DUSE_HTTPS`.
+
+O cookie de sessão fica restrito a `/cisterna/` (`MEDIDOR_COOKIE_PATH` no
+`compose.yaml`). Para usar um domínio próprio, com os modelos `medidor.tpl`
+e `medidor.stpl`, mude esse valor para `/`.
 
 ## Cadastrar um sensor (e obter o token)
 
@@ -79,6 +120,6 @@ npm run build --prefix frontend
 | GET | `/api/history` | Sessão | Leituras das últimas 24 h |
 | GET | `/api/status` | Sessão | Estado do sensor (ok/stale/no_data) |
 | GET | `/api/health` | Pública | Saúde + sensores cadastrados |
-| POST | `/api/auth/register` | — | Cria usuário |
+| GET/PUT | `/api/settings` | Sessão | Consulta e altera os parâmetros |
 | POST | `/api/auth/login` | — | Cria sessão |
 | GET/POST | `/api/auth/session`, `/api/auth/logout` | Sessão | Consulta e encerra sessão |

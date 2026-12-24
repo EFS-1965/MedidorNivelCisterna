@@ -17,15 +17,20 @@ from .schemas import (
     LoginInput,
     ReadingInput,
     SensorStatusResponse,
-    UserRegistrationInput,
+    SettingsInput,
+    SettingsResponse,
 )
 
 USER_COOKIE = "medidor_user_session"
-STALE_AFTER_SECONDS = 10 * 60  # 2x o intervalo de envio de 5 min
 
 
 def _secure_cookies() -> bool:
     return os.getenv("MEDIDOR_SECURE_COOKIES", "0") == "1"
+
+
+def _cookie_path() -> str:
+    # Restringe o cookie ao subcaminho quando o dominio e compartilhado.
+    return os.getenv("MEDIDOR_COOKIE_PATH", "/")
 
 
 def _set_session_cookie(response: Response, raw_token: str) -> None:
@@ -36,12 +41,12 @@ def _set_session_cookie(response: Response, raw_token: str) -> None:
         httponly=True,
         secure=_secure_cookies(),
         samesite="strict",
-        path="/",
+        path=_cookie_path(),
     )
 
 
 def _delete_session_cookie(response: Response) -> None:
-    response.delete_cookie(USER_COOKIE, path="/", secure=_secure_cookies(), samesite="strict")
+    response.delete_cookie(USER_COOKIE, path=_cookie_path(), secure=_secure_cookies(), samesite="strict")
 
 
 def require_user(request: Request) -> dict:
@@ -76,7 +81,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PUT"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
@@ -94,19 +99,7 @@ def health():
     return {"status": "ok", "sensors": store.sensor_ids()}
 
 
-# --- Usuarios (cadastro e sessao) ---
-
-@app.post("/api/auth/register", status_code=201)
-def register(data: UserRegistrationInput, response: Response):
-    try:
-        user_id = store.create_user(data.username, data.password)
-    except store.DuplicateUserError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    _set_session_cookie(response, store.create_session(user_id))
-    return {"id": user_id, "username": data.username.strip().lower()}
-
+# --- Usuarios (contas criadas so por backend.app.admin user-add) ---
 
 @app.post("/api/auth/login")
 def login(data: LoginInput, response: Response):
@@ -145,15 +138,32 @@ def ingest_reading(data: ReadingInput, sensor: dict = Depends(require_device)):
     return reading
 
 
-# --- Leitura atual e historico (web) ---
+# --- Leitura atual, historico e parametros (web) ---
 
-@app.get("/api/level", response_model=LevelResponse)
-def current_level(_: dict = Depends(require_user)):
+def _current_sensor() -> dict:
     ids = store.sensor_ids()
     if not ids:
         raise HTTPException(404, "Nenhum sensor cadastrado.")
-    sensor = store.get_sensor(ids[0])
-    latest = store.latest_reading(sensor["sensor_id"], sensor["height_cm"])
+    return store.get_sensor(ids[0])
+
+
+@app.get("/api/settings", response_model=SettingsResponse)
+def read_settings(_: dict = Depends(require_user)):
+    return _current_sensor()
+
+
+@app.put("/api/settings", response_model=SettingsResponse)
+def change_settings(data: SettingsInput, _: dict = Depends(require_user)):
+    try:
+        return store.update_settings(_current_sensor()["sensor_id"], **data.model_dump())
+    except store.InvalidSettingsError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/level", response_model=LevelResponse)
+def current_level(_: dict = Depends(require_user)):
+    sensor = _current_sensor()
+    latest = store.latest_reading(sensor)
     if latest is None:
         raise HTTPException(404, "Nenhuma leitura recebida ainda.")
     return latest
@@ -161,12 +171,9 @@ def current_level(_: dict = Depends(require_user)):
 
 @app.get("/api/history", response_model=HistoryResponse)
 def history(_: dict = Depends(require_user)):
-    ids = store.sensor_ids()
-    if not ids:
-        raise HTTPException(404, "Nenhum sensor cadastrado.")
-    sensor = store.get_sensor(ids[0])
+    sensor = _current_sensor()
     return {
-        "points": store.history(sensor["sensor_id"], sensor["height_cm"]),
+        "points": store.history(sensor),
         "sensor_height_cm": sensor["height_cm"],
     }
 
@@ -177,12 +184,12 @@ def status(_: dict = Depends(require_user)):
     if not ids:
         return {"configured": False, "state": "no_data"}
     sensor = store.get_sensor(ids[0])
-    latest = store.latest_reading(sensor["sensor_id"], sensor["height_cm"])
-    points = store.history(sensor["sensor_id"], sensor["height_cm"])
+    latest = store.latest_reading(sensor)
+    points = store.history(sensor)
     state = "no_data"
     if latest is not None:
         age = (datetime.now(timezone.utc) - latest["received_at"]).total_seconds()
-        state = "ok" if age <= STALE_AFTER_SECONDS else "stale"
+        state = "ok" if age <= sensor["stale_minutes"] * 60 else "stale"
     return {
         "configured": True,
         "sensor_id": sensor["sensor_id"],

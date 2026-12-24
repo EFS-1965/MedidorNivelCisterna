@@ -16,6 +16,16 @@ SENSOR_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 USERNAME_PATTERN = re.compile(r"^[a-z0-9._-]{3,32}$")
 
 
+# Parametros ajustaveis pelo painel, alem de height_cm (altura do sensor).
+# max_level_cm nulo = cisterna cheia na altura do sensor.
+SETTINGS_COLUMNS = {
+    "min_level_cm": "REAL NOT NULL DEFAULT 0",
+    "max_level_cm": "REAL",
+    "capacity_liters": "REAL",
+    "stale_minutes": "INTEGER NOT NULL DEFAULT 10",
+}
+
+
 class DuplicateUserError(ValueError):
     pass
 
@@ -25,6 +35,10 @@ class InvalidCredentialsError(ValueError):
 
 
 class InvalidSensorError(ValueError):
+    pass
+
+
+class InvalidSettingsError(ValueError):
     pass
 
 
@@ -107,6 +121,11 @@ def initialize_database() -> None:
                 ON readings(sensor_id, received_at DESC);
             """
         )
+        # Bancos criados antes dos parametros: acrescenta as colunas que faltam.
+        existing = {row["name"] for row in connection.execute("PRAGMA table_info(sensors)")}
+        for name, definition in SETTINGS_COLUMNS.items():
+            if name not in existing:
+                connection.execute(f"ALTER TABLE sensors ADD COLUMN {name} {definition}")
 
 
 # --- Senhas e sessoes (padrao scrypt + token hasheado, como no BombaWeb) ---
@@ -159,6 +178,20 @@ def create_user(username: str, password: str) -> int:
         except sqlite3.IntegrityError as exc:
             raise DuplicateUserError("Nome de usuario ja cadastrado.") from exc
         return int(cursor.lastrowid)
+
+
+def set_password(username: str, password: str) -> bool:
+    """Troca a senha e encerra as sessoes abertas do usuario."""
+    encoded = hash_password(password)
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT id FROM users WHERE username = ? COLLATE NOCASE", (username.strip().lower(),)
+        ).fetchone()
+        if row is None:
+            return False
+        connection.execute("UPDATE users SET password_hash = ? WHERE id = ?", (encoded, row["id"]))
+        connection.execute("DELETE FROM user_sessions WHERE user_id = ?", (row["id"],))
+    return True
 
 
 def authenticate_user(username: str, password: str) -> tuple[dict, str] | None:
@@ -237,16 +270,52 @@ def find_sensor_by_token(raw_token: str) -> dict | None:
         row = connection.execute(
             "SELECT * FROM sensors WHERE token_hash = ?", (_token_hash(raw_token),)
         ).fetchone()
-        return dict(row) if row else None
+        return _sensor_dict(row) if row else None
+
+
+def _sensor_dict(row: sqlite3.Row) -> dict:
+    sensor = dict(row)
+    if sensor["max_level_cm"] is None:
+        sensor["max_level_cm"] = sensor["height_cm"]
+    return sensor
 
 
 def get_sensor(sensor_id: str) -> dict | None:
     with connect() as connection:
         row = connection.execute(
-            "SELECT sensor_id, height_cm, created_at, last_received_at FROM sensors WHERE sensor_id = ?",
+            "SELECT sensor_id, height_cm, min_level_cm, max_level_cm, capacity_liters, "
+            "stale_minutes, created_at, last_received_at FROM sensors WHERE sensor_id = ?",
             (sensor_id,),
         ).fetchone()
-        return dict(row) if row else None
+        return _sensor_dict(row) if row else None
+
+
+def update_settings(
+    sensor_id: str,
+    *,
+    height_cm: float,
+    min_level_cm: float,
+    max_level_cm: float,
+    capacity_liters: float | None,
+    stale_minutes: int,
+) -> dict:
+    if not 0 < height_cm <= 520:
+        raise InvalidSettingsError("A altura do sensor deve estar entre 0 e 520 cm (alcance do HC-SR04).")
+    if max_level_cm > height_cm:
+        raise InvalidSettingsError("A altura máxima da água não pode passar da altura do sensor.")
+    if not 0 <= min_level_cm < max_level_cm:
+        raise InvalidSettingsError("A altura mínima da água deve ser menor que a máxima.")
+    if capacity_liters is not None and capacity_liters <= 0:
+        raise InvalidSettingsError("A capacidade deve ser maior que zero.")
+    if not 1 <= stale_minutes <= 1440:
+        raise InvalidSettingsError("O aviso de falta de leitura deve ficar entre 1 e 1440 minutos.")
+    with connect() as connection:
+        connection.execute(
+            "UPDATE sensors SET height_cm = ?, min_level_cm = ?, max_level_cm = ?, "
+            "capacity_liters = ?, stale_minutes = ? WHERE sensor_id = ?",
+            (height_cm, min_level_cm, max_level_cm, capacity_liters, stale_minutes, sensor_id),
+        )
+    return get_sensor(sensor_id)
 
 
 def sensor_ids() -> list[str]:
@@ -262,18 +331,29 @@ def _validate_distance(distance_cm: float) -> float:
     return round(float(distance_cm), 2)
 
 
-def _level(distance_cm: float, height_cm: float) -> tuple[float, float]:
-    level_cm = round(max(0.0, height_cm - distance_cm), 2)
-    return level_cm, round(level_cm / height_cm * 100.0, 2)
+def _row_to_reading(row: sqlite3.Row, sensor: dict) -> dict:
+    """Converte a distancia em nivel com os parametros atuais do sensor.
 
-
-def _row_to_reading(row: sqlite3.Row, height_cm: float) -> dict:
-    level_cm, level_percent = _level(row["distance_cm"], height_cm)
+    So a distancia fica gravada: ao mudar um parametro, o historico e
+    recalculado. O volume supoe secao constante (paredes verticais).
+    """
+    height_cm, max_level_cm = sensor["height_cm"], sensor["max_level_cm"]
+    level_cm = round(max(0.0, height_cm - row["distance_cm"]), 2)
+    fraction = min(1.0, level_cm / max_level_cm)
+    if level_cm > max_level_cm:
+        level_state = "high"
+    elif level_cm < sensor["min_level_cm"]:
+        level_state = "low"
+    else:
+        level_state = "normal"
+    capacity = sensor["capacity_liters"]
     return {
         "sensor_id": row["sensor_id"],
         "distance_cm": row["distance_cm"],
         "level_cm": level_cm,
-        "level_percent": level_percent,
+        "level_percent": round(fraction * 100.0, 2),
+        "level_state": level_state,
+        "volume_liters": None if capacity is None else round(fraction * capacity, 1),
         "sensor_height_cm": height_cm,
         "measured_at": _parse_iso(row["measured_at"]),
         "received_at": _parse_iso(row["received_at"]),
@@ -299,23 +379,23 @@ def insert_reading(sensor: dict, distance_cm: float, measured_at: datetime | Non
             "SELECT * FROM readings WHERE sensor_id = ? AND measured_at = ?",
             (sensor["sensor_id"], _iso(measured)),
         ).fetchone()
-    return _row_to_reading(row, sensor["height_cm"])
+    return _row_to_reading(row, sensor)
 
 
-def latest_reading(sensor_id: str, height_cm: float) -> dict | None:
+def latest_reading(sensor: dict) -> dict | None:
     with connect() as connection:
         row = connection.execute(
             "SELECT * FROM readings WHERE sensor_id = ? ORDER BY received_at DESC, id DESC LIMIT 1",
-            (sensor_id,),
+            (sensor["sensor_id"],),
         ).fetchone()
-    return _row_to_reading(row, height_cm) if row else None
+    return _row_to_reading(row, sensor) if row else None
 
 
-def history(sensor_id: str, height_cm: float, since: datetime | None = None) -> list[dict]:
+def history(sensor: dict, since: datetime | None = None) -> list[dict]:
     since = (since or _now() - timedelta(hours=24)).astimezone(timezone.utc)
     with connect() as connection:
         rows = connection.execute(
             "SELECT * FROM readings WHERE sensor_id = ? AND received_at >= ? ORDER BY received_at ASC, id ASC",
-            (sensor_id, _iso(since)),
+            (sensor["sensor_id"], _iso(since)),
         ).fetchall()
-    return [_row_to_reading(row, height_cm) for row in rows]
+    return [_row_to_reading(row, sensor) for row in rows]

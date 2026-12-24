@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <path id="gota" d="M256 88C256 88 146 230 146 312A110 110 0 0 0 366 312C366 230 256 88 256 88Z"/>
+    <clipPath id="dentro"><use href="#gota" transform="translate(256 312) scale(.8) translate(-256 -312)"/></clipPath>
+  </defs>
+  <rect width="512" height="512" fill="#146c8a"/>
+  <use href="#gota" fill="#fff"/>
+  <path clip-path="url(#dentro)" fill="#2fa4cc" d="M140 292C178 268 218 268 256 292S334 316 372 292V430H140Z"/>
+</svg>

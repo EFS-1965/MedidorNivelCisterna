@@ -8,6 +8,8 @@ export type LevelReading = {
   distance_cm: number
   level_cm: number
   level_percent: number
+  level_state: 'low' | 'normal' | 'high'
+  volume_liters: number | null
   sensor_height_cm: number
   measured_at: string
   received_at: string
@@ -18,6 +20,8 @@ export type HistoryPoint = {
   distance_cm: number
   level_cm: number
   level_percent: number
+  level_state: 'low' | 'normal' | 'high'
+  volume_liters: number | null
   measured_at: string
   received_at: string
 }
@@ -30,4 +34,13 @@ export type SensorStatus = {
   points_24h: number
   last_received_at?: string | null
   state: 'ok' | 'stale' | 'no_data'
+}
+
+export type Settings = {
+  sensor_id: string
+  height_cm: number
+  min_level_cm: number
+  max_level_cm: number
+  capacity_liters: number | null
+  stale_minutes: number
 }

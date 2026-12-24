@@ -17,9 +17,9 @@
 // distancia ate a superficie da agua. O servidor converte para nivel usando
 // a altura cadastrada para o sensor (ver server/backend/app/admin.py).
 //
-// O ESP32 apenas coleta e envia: a cada INTERVALO_ENVIO_MS ele mede a
-// distancia (mediana de NUM_AMOSTRAS disparos) e faz POST /api/readings
-// com o token do dispositivo. A exibicao fica no servidor (server/).
+// O ESP32 apenas coleta e envia: mede a distancia a cada ~2 s (mediana de
+// NUM_AMOSTRAS disparos) e faz POST /api/readings com o token do dispositivo
+// a cada INTERVALO_ENVIO_MS, ou antes se o nivel mudar MUDANCA_CM. A exibicao fica no servidor (server/).
 // ---------------------------------------------------------------------------
 
 #include "secrets.h"  // WIFI_SSID, WIFI_PASSWORD, SERVER_URL, DEVICE_TOKEN
@@ -28,8 +28,11 @@
 #define ECHO_PIN 10
 
 #define NUM_AMOSTRAS 7           // disparos por leitura; usa-se a mediana
+#define MIN_AMOSTRAS_VALIDAS 4   // menos ecos que isso: leitura descartada
 #define TIMEOUT_US 30000UL      // ~5,15 m (faixa maxima do HC-SR04)
-#define INTERVALO_ENVIO_MS 300000UL  // 5 min entre envios ao servidor
+#define INTERVALO_ENVIO_MS 30000UL  // TESTE: 30 s entre envios; em uso normal, 300000UL (5 min)
+#define INTERVALO_MEDICAO_MS 2000UL  // pausa entre medicoes
+#define MUDANCA_CM 5.0f          // mudanca que antecipa o envio
 #define WIFI_TIMEOUT_MS 20000UL  // tempo maximo para conectar ao WiFi
 #define HTTP_TIMEOUT_MS 10000UL
 
@@ -61,7 +64,7 @@ static float distanciaMedianaCm()
         }
         delay(50);
     }
-    if (validas == 0) {
+    if (validas < MIN_AMOSTRAS_VALIDAS) {
         return -1.0f;
     }
     // Mediana: descarta ecos espurios de paredes/canos, sem usar a media.
@@ -77,9 +80,77 @@ static float distanciaMedianaCm()
     return (amostras[validas / 2] / 2.0f) * 0.0343f;
 }
 
+// Configuracao do radio STA — padrao do gateway PhytoFlow (WiFiBestAPGateway.h):
+//  - modem sleep desligado (com ele a placa associava e caia em sinal fraco);
+//  - sem reconexao automatica do core: quem decide quando/onde conectar e
+//    o firmware. Com ela ligada, desconexoes disparavam um connect() do core
+//    e o scan seguinte era recusado;
+//  - driver varre todos os canais e escolhe o AP de melhor sinal do SSID
+//    (so 2,4 GHz: o ESP32-C3 nao opera em 5 GHz).
+static void configurarSta()
+{
+    WiFi.persistent(false);  // antes de mode(): so vale na inicializacao do radio
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    // Na SuperMini, a antena distorce o sinal em potencia maxima: a placa ve o
+    // roteador, mas a autenticacao expira (AUTH_EXPIRE).
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    WiFi.setAutoReconnect(false);
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+
+    static bool eventoRegistrado = false;
+    if (!eventoRegistrado) {
+        eventoRegistrado = true;
+        WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+            const uint8_t r = info.wifi_sta_disconnected.reason;
+            Serial.printf("[WIFI] motivo da desconexao: %u (%s) RSSI=%d\n",
+                          (unsigned)r,
+                          WiFi.STA.disconnectReasonName((wifi_err_reason_t)r),
+                          (int)info.wifi_sta_disconnected.rssi);
+        }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    }
+}
+
+static void desligarWifi()
+{
+    WiFi.disconnect(false);  // desconecta sem apagar a config salva
+    delay(300);
+}
+
 static bool conectarWifi()
 {
-    WiFi.mode(WIFI_STA);
+    // Scan previo: so tenta conectar se o SSID estiver visivel (padrao do
+    // gateway PhytoFlow). A varredura exige o radio livre.
+    configurarSta();
+    desligarWifi();
+    int total = WiFi.scanNetworks(false, false);
+    if (total < 0) {
+        WiFi.disconnect(false, false, 1000);
+        WiFi.scanDelete();
+        delay(200);
+        total = WiFi.scanNetworks(false, false);
+    }
+    bool visivel = false;
+    for (int i = 0; i < total; i++) {
+        if (WiFi.SSID(i) == WIFI_SSID) {
+            Serial.printf("[WIFI] '%s' visivel (canal %d, %d dBm)\n",
+                          WIFI_SSID, (int)WiFi.channel(i), (int)WiFi.RSSI(i));
+            visivel = true;
+            break;
+        }
+    }
+    WiFi.scanDelete();
+    if (!visivel) {
+        Serial.printf("[WIFI] '%s' nao visivel no scan (%d rede(s) vista(s))\n",
+                      WIFI_SSID, total);
+        return false;
+    }
+
+    // Uma tentativa por ciclo: tentativas repetidas seguidas geram
+    // AUTH_EXPIRE em cascata no roteador (visto no SapFlow).
+    configurarSta();
+    desligarWifi();
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     uint32_t inicio = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - inicio < WIFI_TIMEOUT_MS) {
@@ -87,7 +158,12 @@ static bool conectarWifi()
         Serial.print('.');
     }
     Serial.println();
-    return WiFi.status() == WL_CONNECTED;
+    if (WiFi.status() == WL_CONNECTED) {
+        Serial.printf("WiFi conectado: %s\n", WiFi.localIP().toString().c_str());
+        return true;
+    }
+    Serial.printf("WiFi nao conectou (status %d)\n", (int)WiFi.status());
+    return false;
 }
 
 static void enviarLeitura(float distanciaCm)
@@ -111,7 +187,9 @@ static void enviarLeitura(float distanciaCm)
     if (codigo == 201) {
         Serial.printf("Leitura enviada ao servidor (HTTP %d): %.1f cm\n", codigo, distanciaCm);
     } else {
-        Serial.printf("Falha ao enviar (HTTP %d): %s\n", codigo, http.errorToString(codigo).c_str());
+        // Codigo negativo: erro do cliente HTTP; positivo: resposta do servidor.
+        String detalhe = codigo < 0 ? http.errorToString(codigo) : http.getString();
+        Serial.printf("Falha ao enviar (HTTP %d): %s\n", codigo, detalhe.c_str());
     }
     http.end();
 }
@@ -125,23 +203,43 @@ void setup()
     digitalWrite(TRIG_PIN, LOW);
     Serial.println();
     Serial.println("Medidor de nivel de cisterna (HC-SR04, TRIG=D7, ECHO=D10)");
-    if (!conectarWifi()) {
-        Serial.println("WiFi nao conectado; tentando de novo no proximo ciclo.");
-    }
+    // A conexao WiFi fica no loop(): uma tentativa por ciclo.
 }
 
 void loop()
 {
-    if (WiFi.status() != WL_CONNECTED) {
-        conectarWifi();
-    }
+    static bool primeiroCiclo = true;
+    static uint32_t ultimoCiclo = 0;
+    static float anterior = -1.0f;       // medicao anterior (-1 = invalida)
+    static float ultimaEnviada = -1.0f;
+
     float distanciaCm = distanciaMedianaCm();
-    if (distanciaCm < 0.0f) {
-        Serial.println("Leitura invalida: sem eco (timeout)");
-    } else if (WiFi.status() == WL_CONNECTED) {
-        enviarLeitura(distanciaCm);
-    } else {
-        Serial.printf("WiFi offline; leitura de %.1f cm nao enviada\n", distanciaCm);
+    bool valida = distanciaCm >= 0.0f;
+    bool cicloVencido = primeiroCiclo || millis() - ultimoCiclo >= INTERVALO_ENVIO_MS;
+    // Envio antecipado: o nivel mudou e a medicao seguinte confirmou.
+    bool mudou = valida && anterior >= 0.0f && ultimaEnviada >= 0.0f
+                 && fabsf(distanciaCm - ultimaEnviada) >= MUDANCA_CM
+                 && fabsf(distanciaCm - anterior) < MUDANCA_CM;
+
+    if (!valida && (cicloVencido || anterior >= 0.0f)) {
+        Serial.println("Leitura invalida: ecos insuficientes (timeout)");
     }
-    delay(INTERVALO_ENVIO_MS);
+    anterior = distanciaCm;
+
+    if (cicloVencido) {
+        primeiroCiclo = false;
+        ultimoCiclo = millis();
+        if (WiFi.status() != WL_CONNECTED) {
+            conectarWifi();  // uma tentativa por ciclo
+        }
+    }
+    if (valida && (cicloVencido || mudou)) {
+        if (WiFi.status() == WL_CONNECTED) {
+            enviarLeitura(distanciaCm);
+            ultimaEnviada = distanciaCm;
+        } else if (cicloVencido) {
+            Serial.printf("WiFi offline; leitura de %.1f cm nao enviada\n", distanciaCm);
+        }
+    }
+    delay(INTERVALO_MEDICAO_MS);
 }

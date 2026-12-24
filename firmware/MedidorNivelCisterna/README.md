@@ -1,8 +1,9 @@
 # Firmware — Medidor de nível de cisterna
 
-ESP32-C3 SuperMini + HC-SR04. O ESP32 **apenas coleta e envia**: a cada 5
-minutos faz a mediana de 7 disparos e envia a distância ao espelho da
-água para o servidor (ver `server/`). A exibição (nível em cm/% e gráfico
+ESP32-C3 SuperMini + HC-SR04. O ESP32 **apenas coleta e envia**: mede a cada
+~2 s (mediana de 7 disparos) e envia a distância ao espelho da água para o
+servidor (ver `server/`) a cada 5 minutos, ou na hora se ela mudar 5 cm ou
+mais em duas medições seguidas. A exibição (nível em cm/% e gráfico
 das últimas 24 h) fica no servidor.
 
 ## Pinos
@@ -46,8 +47,8 @@ gravar a PCB, altere `TRIG_PIN`/`ECHO_PIN` no `.ino`.
 
 - 7 disparos por ciclo; usa-se a **mediana**, descartando ecos espúrios
   de paredes, canos ou boia.
-- `pulseIn` com timeout de 30 ms (~5,15 m): sem eco, não envia nada
-  (e não inventa nível).
+- `pulseIn` com timeout de 30 ms (~5,15 m): com menos de 4 ecos válidos
+  em 7, não envia nada (e não inventa nível).
 - Se o WiFi cair, reconecta no próximo ciclo; leitura sem WiFi é
   descartada (sem fila local nesta versão).
 - O ECHO passa pelo divisor 1k/2k (perfurada/v3), então o ESP32 nunca

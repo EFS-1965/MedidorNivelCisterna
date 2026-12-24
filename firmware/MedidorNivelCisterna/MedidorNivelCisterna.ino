@@ -3,7 +3,17 @@
 #include <HTTPClient.h>
 #if defined(USE_HTTPS)
 #include <WiFiClientSecure.h>
+#include <HTTPUpdate.h>
+#include <Preferences.h>
+#include <esp_ota_ops.h>
 #endif
+
+// Versao do firmware: aumente a cada publicacao (firmware/publicar_ota.sh).
+#define FIRMWARE_VERSION 4
+#define TEXTO_(x) #x
+#define TEXTO(x) TEXTO_(x)
+// O servidor le a versao nesta marca, dentro do proprio binario.
+static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION) ";";
 
 // ---------------------------------------------------------------------------
 // Medidor de nivel de cisterna - ESP32-C3 SuperMini + HC-SR04
@@ -35,6 +45,9 @@
 #define MUDANCA_CM 5.0f          // mudanca que antecipa o envio
 #define WIFI_TIMEOUT_MS 20000UL  // tempo maximo para conectar ao WiFi
 #define HTTP_TIMEOUT_MS 10000UL
+// Apos uma atualizacao, prazo para enviar uma leitura com sucesso. Sem isso,
+// a placa volta sozinha a versao anterior.
+#define PRAZO_CONFIRMACAO_MS 900000UL  // 15 min
 
 // Define USE_HTTPS ao compilar se o servidor for HTTPS (padrao em producao).
 // O certificado raiz da Let's Encrypt (ISRG Root X1) e embutido no firmware
@@ -166,6 +179,81 @@ static bool conectarWifi()
     return false;
 }
 
+#if defined(USE_HTTPS)
+static bool aguardandoConfirmacao = false;
+static uint32_t versaoOferecida = 0;
+
+// Substitui a funcao do core, que aprovaria a versao nova logo ao ligar. Ate
+// confirmarFirmware(), qualquer reinicio faz o bootloader voltar a anterior.
+extern "C" bool verifyRollbackLater()
+{
+    return true;
+}
+
+static void verificarEstadoOta()
+{
+    esp_ota_img_states_t estado;
+    aguardandoConfirmacao =
+        esp_ota_get_state_partition(esp_ota_get_running_partition(), &estado) == ESP_OK
+        && estado == ESP_OTA_IMG_PENDING_VERIFY;
+    if (aguardandoConfirmacao) {
+        Serial.println("[OTA] versao nova em teste; sera confirmada no primeiro envio.");
+    }
+}
+
+static void confirmarFirmware()
+{
+    if (aguardandoConfirmacao && esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+        aguardandoConfirmacao = false;
+        Serial.println("[OTA] versao confirmada.");
+    }
+}
+
+static void reverterSePrazoVencido()
+{
+    if (aguardandoConfirmacao && millis() > PRAZO_CONFIRMACAO_MS) {
+        Serial.println("[OTA] sem envio no prazo; voltando a versao anterior.");
+        Serial.flush();
+        esp_ota_mark_app_invalid_rollback_and_reboot();
+    }
+}
+
+static void atualizarFirmware(uint32_t versao)
+{
+    if (versao <= FIRMWARE_VERSION) {
+        return;
+    }
+    // Versao ja instalada antes e revertida: nao insiste (evita ciclo sem fim).
+    Preferences memoria;
+    memoria.begin("ota", false);
+    if (memoria.getUInt("tentada", 0) == versao) {
+        Serial.printf("[OTA] versao %u ja falhou nesta placa; ignorada.\n", (unsigned)versao);
+        memoria.end();
+        return;
+    }
+    Serial.printf("[OTA] baixando a versao %u...\n", (unsigned)versao);
+    WiFiClientSecure cliente;
+    cliente.setCACert(ISRG_ROOT_X1_PEM);
+    HTTPUpdate atualizador(HTTP_TIMEOUT_MS);
+    atualizador.rebootOnUpdate(false);
+    String url = String(SERVER_URL) + "/api/firmware/" + String(versao);
+    t_httpUpdate_return resultado = atualizador.update(
+        cliente, url, String(FIRMWARE_VERSION), [](HTTPClient *http) {
+            http->addHeader("Authorization", String("Bearer ") + DEVICE_TOKEN);
+        });
+    if (resultado == HTTP_UPDATE_OK) {
+        memoria.putUInt("tentada", versao);
+        memoria.end();
+        Serial.println("[OTA] gravada; reiniciando.");
+        Serial.flush();
+        ESP.restart();
+    }
+    memoria.end();
+    Serial.printf("[OTA] falhou (%d): %s\n", atualizador.getLastError(),
+                  atualizador.getLastErrorString().c_str());
+}
+#endif
+
 static void enviarLeitura(float distanciaCm)
 {
     String url = String(SERVER_URL) + "/api/readings";
@@ -183,8 +271,17 @@ static void enviarLeitura(float distanciaCm)
     http.setTimeout(HTTP_TIMEOUT_MS);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Authorization", String("Bearer ") + DEVICE_TOKEN);
+#if defined(USE_HTTPS)
+    http.addHeader("X-Firmware-Version", String(FIRMWARE_VERSION));
+    const char *cabecalhos[] = {"X-Firmware-Available"};
+    http.collectHeaders(cabecalhos, 1);
+#endif
     int codigo = http.POST(body);
     if (codigo == 201) {
+#if defined(USE_HTTPS)
+        confirmarFirmware();
+        versaoOferecida = (uint32_t)http.header("X-Firmware-Available").toInt();
+#endif
         Serial.printf("Leitura enviada ao servidor (HTTP %d): %.1f cm\n", codigo, distanciaCm);
     } else {
         // Codigo negativo: erro do cliente HTTP; positivo: resposta do servidor.
@@ -203,6 +300,10 @@ void setup()
     digitalWrite(TRIG_PIN, LOW);
     Serial.println();
     Serial.println("Medidor de nivel de cisterna (HC-SR04, TRIG=D7, ECHO=D10)");
+    Serial.println(MARCA_VERSAO);
+#if defined(USE_HTTPS)
+    verificarEstadoOta();
+#endif
     // A conexao WiFi fica no loop(): uma tentativa por ciclo.
 }
 
@@ -241,5 +342,14 @@ void loop()
             Serial.printf("WiFi offline; leitura de %.1f cm nao enviada\n", distanciaCm);
         }
     }
+#if defined(USE_HTTPS)
+    reverterSePrazoVencido();
+    // So nos envios de ciclo, para uma falha nao repetir a cada mudanca.
+    if (cicloVencido && versaoOferecida > 0) {
+        uint32_t versao = versaoOferecida;
+        versaoOferecida = 0;
+        atualizarFirmware(versao);
+    }
+#endif
     delay(INTERVALO_MEDICAO_MS);
 }

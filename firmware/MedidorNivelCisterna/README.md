@@ -43,6 +43,27 @@ gravar a PCB, altere `TRIG_PIN`/`ECHO_PIN` no `.ino`.
    certificado raiz ISRG Root X1 vem embutido em `certificates.h` e o
    cliente valida a cadeia do servidor.
 
+## Atualização pelo WiFi (OTA)
+
+A primeira gravação é por USB, com `-DUSE_HTTPS`. Depois:
+
+1. Altere o código e aumente `FIRMWARE_VERSION` no `.ino`.
+2. Execute `firmware/publicar_ota.sh`, que compila e publica no servidor.
+
+A placa descobre a versão nova no envio seguinte (até 5 minutos), baixa por
+HTTPS, confere e reinicia. O painel mostra a versão instalada.
+
+- **Reversão automática:** a versão nova só é confirmada depois de enviar uma
+  leitura. Se não conseguir em 15 minutos, ou se reiniciar antes disso, a
+  placa volta à versão anterior e não tenta aquele número de novo: corrija e
+  publique com um número maior.
+- **Falta de internet:** se a rede cair logo após a atualização, a versão
+  também é revertida. Basta publicá-la com outro número.
+- **Troca de WiFi:** a rede e a senha vão dentro do firmware. Publique a
+  versão com os dados novos antes de trocar o roteador e só o troque depois;
+  se a placa não achar a rede nova em 15 minutos, volta à antiga.
+- O `.bin` contém a senha do WiFi e o token: não o compartilhe.
+
 ## Comportamento
 
 - 7 disparos por ciclo; usa-se a **mediana**, descartando ecos espúrios

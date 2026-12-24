@@ -195,6 +195,13 @@ export default function App() {
         {status && (
           <p className={`state state-${status.state}`}>{stateLabel(status.state, settings?.stale_minutes ?? 10)}</p>
         )}
+        {status?.firmware_version != null && (
+          <p className="meta">
+            Firmware da placa: versão {status.firmware_version}
+            {status.firmware_published != null && status.firmware_published > status.firmware_version &&
+              ` · versão ${status.firmware_published} publicada, ainda não instalada`}
+          </p>
+        )}
       </section>
 
       <section className="chart-card">

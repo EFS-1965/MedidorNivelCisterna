@@ -128,14 +128,39 @@ def logout(request: Request, response: Response):
 # --- Ingestao de leituras (dispositivo) ---
 
 @app.post("/api/readings", status_code=201)
-def ingest_reading(data: ReadingInput, sensor: dict = Depends(require_device)):
+def ingest_reading(
+    data: ReadingInput,
+    response: Response,
+    sensor: dict = Depends(require_device),
+    x_firmware_version: int | None = Header(default=None, ge=0, lt=10**9),
+):
     try:
         reading = store.insert_reading(sensor, data.distance_cm)
     except store.InvalidReadingError as exc:
         raise HTTPException(422, str(exc)) from exc
     except store.DuplicateReadingError as exc:
         raise HTTPException(409, str(exc)) from exc
+    if x_firmware_version is not None:
+        if x_firmware_version != sensor["firmware_version"]:
+            store.record_firmware_version(sensor["sensor_id"], x_firmware_version)
+        available = store.latest_firmware_version()
+        if available is not None and available > x_firmware_version:
+            response.headers["X-Firmware-Available"] = str(available)
     return reading
+
+
+@app.get("/api/firmware/{version}")
+def download_firmware(version: int, _: dict = Depends(require_device)):
+    firmware = store.get_firmware(version)
+    if firmware is None:
+        raise HTTPException(404, "Versão não publicada.")
+    image, md5 = firmware
+    # A placa confere o x-MD5 antes de trocar de versao.
+    return Response(
+        image,
+        media_type="application/octet-stream",
+        headers={"x-MD5": md5, "Cache-Control": "no-store"},
+    )
 
 
 # --- Leitura atual, historico e parametros (web) ---
@@ -198,6 +223,8 @@ def status(_: dict = Depends(require_user)):
         "points_24h": len(points),
         "last_received_at": sensor.get("last_received_at"),
         "state": state,
+        "firmware_version": sensor["firmware_version"],
+        "firmware_published": store.latest_firmware_version(),
     }
 
 

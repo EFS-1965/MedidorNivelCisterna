@@ -120,6 +120,7 @@ npm run build --prefix frontend
 | GET | `/api/history` | Sessão | Leituras das últimas 24 h |
 | GET | `/api/status` | Sessão | Estado do sensor (ok/stale/no_data) |
 | GET | `/api/health` | Pública | Saúde + sensores cadastrados |
+| GET | `/api/firmware/{versão}` | Bearer (token do sensor) | Baixa o firmware publicado (OTA) |
 | GET/PUT | `/api/settings` | Sessão | Consulta e altera os parâmetros |
 | POST | `/api/auth/login` | — | Cria sessão |
 | GET/POST | `/api/auth/session`, `/api/auth/logout` | Sessão | Consulta e encerra sessão |

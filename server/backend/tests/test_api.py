@@ -1,3 +1,4 @@
+import hashlib
 import os
 import tempfile
 import unittest
@@ -6,6 +7,13 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from backend.app import main, store
+
+
+def firmware_image(version, chip=5):
+    header = bytearray(64)
+    header[0], header[12], header[23] = 0xE9, chip, 1
+    body = bytes(header) + f"MEDIDOR_FW_VERSION={version};".encode()
+    return body + hashlib.sha256(body).digest()
 
 
 class ApiTests(unittest.TestCase):
@@ -107,6 +115,51 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(history.json()["points"]), 1)
         status = self.client.get("/api/status")
         self.assertEqual(status.json()["state"], "ok")
+
+    def test_firmware_offer_and_download(self):
+        headers = {"Authorization": f"Bearer {store.create_sensor('cisterna-1', 150.0)}"}
+        image = firmware_image(3)
+        self.assertEqual(store.publish_firmware(image), 3)
+
+        def send(second, version=None):
+            extra = {} if version is None else {"X-Firmware-Version": str(version)}
+            instant = store.datetime(2026, 1, 1, 0, 0, second, tzinfo=store.timezone.utc)
+            with mock.patch.object(store, "_now", return_value=instant):
+                response = self.client.post(
+                    "/api/readings", json={"distance_cm": 42.0}, headers={**headers, **extra}
+                )
+            self.assertEqual(response.status_code, 201)
+            return response.headers.get("X-Firmware-Available")
+
+        self.assertIsNone(send(1))
+        self.assertEqual(send(2, 2), "3")
+        self.assertIsNone(send(3, 3))
+        self.assertIsNone(send(4, 4))
+        self.assertEqual(store.get_sensor("cisterna-1")["firmware_version"], 4)
+
+        self.assertEqual(self.client.get("/api/firmware/3").status_code, 401)
+        self._register()
+        self.assertEqual(self.client.get("/api/firmware/3").status_code, 401)
+        download = self.client.get("/api/firmware/3", headers=headers)
+        self.assertEqual(download.content, image)
+        self.assertEqual(download.headers["x-md5"], hashlib.md5(image).hexdigest())
+        self.assertEqual(self.client.get("/api/firmware/9", headers=headers).status_code, 404)
+
+    def test_firmware_publish_rejects_bad_images(self):
+        good = firmware_image(3)
+        for name, image in {
+            "vazio": b"", "outro chip": firmware_image(3, chip=9), "truncado": good[:-5],
+            "corrompido": good[:70] + b"X" + good[71:], "grande": good + bytes(store.FIRMWARE_MAX_BYTES),
+        }.items():
+            with self.subTest(name), self.assertRaises(store.InvalidFirmwareError):
+                store.publish_firmware(image)
+        store.publish_firmware(good)
+        with self.assertRaises(store.InvalidFirmwareError):
+            store.publish_firmware(good)
+        for version in (4, 5, 6):
+            store.publish_firmware(firmware_image(version))
+        self.assertIsNone(store.get_firmware(3))
+        self.assertEqual(store.latest_firmware_version(), 6)
 
     def test_reading_without_token_rejected(self):
         response = self.client.post("/api/readings", json={"distance_cm": 42.0})

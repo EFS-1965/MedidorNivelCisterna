@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+from pathlib import Path
 
 from . import store
 
@@ -59,6 +60,18 @@ def _user_password(args: argparse.Namespace) -> int:
     return 0
 
 
+def _firmware_publish(args: argparse.Namespace) -> int:
+    store.initialize_database()
+    try:
+        image = sys.stdin.buffer.read() if args.file == "-" else Path(args.file).read_bytes()
+        version = store.publish_firmware(image)
+    except (OSError, store.InvalidFirmwareError) as exc:
+        print(f"Erro: {exc}", file=sys.stderr)
+        return 1
+    print(f"Firmware versao {version} publicado; a placa o instala no proximo envio.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Administracao do Medidor de Nivel")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -75,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
     user_password = subparsers.add_parser("user-password", help="Troca a senha de um usuario")
     user_password.add_argument("username")
     user_password.set_defaults(func=_user_password)
+
+    firmware = subparsers.add_parser("firmware-publish", help="Publica um firmware para atualizacao pelo WiFi")
+    firmware.add_argument("file", help="Arquivo .bin, ou - para ler da entrada padrao")
+    firmware.set_defaults(func=_firmware_publish)
 
     args = parser.parse_args(argv)
     return args.func(args)

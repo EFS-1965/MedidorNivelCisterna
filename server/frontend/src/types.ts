@@ -34,6 +34,8 @@ export type SensorStatus = {
   points_24h: number
   last_received_at?: string | null
   state: 'ok' | 'stale' | 'no_data'
+  firmware_version?: number | null
+  firmware_published?: number | null
 }
 
 export type Settings = {

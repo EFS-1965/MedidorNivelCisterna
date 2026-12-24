@@ -23,7 +23,12 @@ SETTINGS_COLUMNS = {
     "max_level_cm": "REAL",
     "capacity_liters": "REAL",
     "stale_minutes": "INTEGER NOT NULL DEFAULT 10",
+    "firmware_version": "INTEGER",  # informada pela placa, nao editavel
 }
+
+FIRMWARE_MAX_BYTES = 0x140000  # area de programa da placa (particao app0/app1)
+FIRMWARE_KEEP = 3
+FIRMWARE_MARK = re.compile(rb"MEDIDOR_FW_VERSION=(\d{1,9});")
 
 
 class DuplicateUserError(ValueError):
@@ -39,6 +44,10 @@ class InvalidSensorError(ValueError):
 
 
 class InvalidSettingsError(ValueError):
+    pass
+
+
+class InvalidFirmwareError(ValueError):
     pass
 
 
@@ -119,6 +128,13 @@ def initialize_database() -> None:
             );
             CREATE INDEX IF NOT EXISTS readings_sensor_time
                 ON readings(sensor_id, received_at DESC);
+
+            CREATE TABLE IF NOT EXISTS firmware (
+                version INTEGER PRIMARY KEY,
+                image BLOB NOT NULL,
+                md5 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             """
         )
         # Bancos criados antes dos parametros: acrescenta as colunas que faltam.
@@ -284,7 +300,7 @@ def get_sensor(sensor_id: str) -> dict | None:
     with connect() as connection:
         row = connection.execute(
             "SELECT sensor_id, height_cm, min_level_cm, max_level_cm, capacity_liters, "
-            "stale_minutes, created_at, last_received_at FROM sensors WHERE sensor_id = ?",
+            "stale_minutes, firmware_version, created_at, last_received_at FROM sensors WHERE sensor_id = ?",
             (sensor_id,),
         ).fetchone()
         return _sensor_dict(row) if row else None
@@ -321,6 +337,59 @@ def update_settings(
 def sensor_ids() -> list[str]:
     with connect() as connection:
         return [row["sensor_id"] for row in connection.execute("SELECT sensor_id FROM sensors ORDER BY sensor_id")]
+
+
+# --- Firmware (atualizacao pelo WiFi) ---
+
+def publish_firmware(image: bytes) -> int:
+    """Valida a imagem do ESP32-C3 e a oferece as placas. Devolve a versao."""
+    if len(image) > FIRMWARE_MAX_BYTES:
+        raise InvalidFirmwareError("Arquivo maior que a area de programa da placa.")
+    # Cabecalho: 0xE9, chip 5 (ESP32-C3) nos bytes 12-13, SHA-256 no fim (byte 23).
+    if len(image) < 64 or image[0] != 0xE9 or image[12:14] != b"\x05\x00" or image[23] != 1:
+        raise InvalidFirmwareError("O arquivo nao e um firmware de ESP32-C3.")
+    if hashlib.sha256(image[:-32]).digest() != image[-32:]:
+        raise InvalidFirmwareError("Arquivo incompleto ou corrompido.")
+    versions = set(FIRMWARE_MARK.findall(image))
+    if len(versions) != 1:
+        raise InvalidFirmwareError("O firmware nao informa a propria versao.")
+    version = int(versions.pop())
+    with connect() as connection:
+        latest = connection.execute("SELECT MAX(version) FROM firmware").fetchone()[0]
+        if latest is not None and version <= latest:
+            raise InvalidFirmwareError(
+                f"A versao {version} nao e maior que a ja publicada ({latest}): aumente FIRMWARE_VERSION."
+            )
+        connection.execute(
+            "INSERT INTO firmware (version, image, md5, created_at) VALUES (?, ?, ?, ?)",
+            (version, image, hashlib.md5(image).hexdigest(), _iso(_now())),
+        )
+        connection.execute(
+            "DELETE FROM firmware WHERE version NOT IN "
+            "(SELECT version FROM firmware ORDER BY version DESC LIMIT ?)",
+            (FIRMWARE_KEEP,),
+        )
+    return version
+
+
+def latest_firmware_version() -> int | None:
+    with connect() as connection:
+        return connection.execute("SELECT MAX(version) FROM firmware").fetchone()[0]
+
+
+def get_firmware(version: int) -> tuple[bytes, str] | None:
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT image, md5 FROM firmware WHERE version = ?", (version,)
+        ).fetchone()
+    return (row["image"], row["md5"]) if row else None
+
+
+def record_firmware_version(sensor_id: str, version: int) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE sensors SET firmware_version = ? WHERE sensor_id = ?", (version, sensor_id)
+        )
 
 
 # --- Leituras ---

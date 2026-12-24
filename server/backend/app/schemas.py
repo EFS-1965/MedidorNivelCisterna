@@ -66,3 +66,5 @@ class SensorStatusResponse(BaseModel):
     points_24h: int = 0
     last_received_at: datetime | None = None
     state: Literal["ok", "stale", "no_data"] = "no_data"
+    firmware_version: int | None = None
+    firmware_published: int | None = None

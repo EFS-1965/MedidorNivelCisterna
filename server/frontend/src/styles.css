@@ -111,6 +111,7 @@ button { font: inherit; cursor: pointer; }
 .grid-line { stroke: #dde6eb; stroke-width: 1; }
 .axis-label { fill: #5b7282; font-size: 12px; }
 .chart-empty { color: #5b7282; }
+.limit-label { fill: #b3261e; font-size: 12px; font-weight: 600; }
 .limit-line { stroke: #b3261e; stroke-width: 1; stroke-dasharray: 6 4; }
 
 .header-actions, .settings-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }

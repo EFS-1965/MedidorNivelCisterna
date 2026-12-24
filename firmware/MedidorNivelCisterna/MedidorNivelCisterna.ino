@@ -6,6 +6,8 @@
 #include <Preferences.h>
 #include <esp_sleep.h>
 #include <sys/time.h>
+#include <time.h>
+#include <WiFiUdp.h>
 #if defined(USE_HTTPS)
 #include <WiFiClientSecure.h>
 #include <HTTPUpdate.h>
@@ -13,7 +15,7 @@
 #endif
 
 // Versao do firmware: aumente a cada publicacao (firmware/publicar_ota.sh).
-#define FIRMWARE_VERSION 9
+#define FIRMWARE_VERSION 10
 #define TEXTO_(x) #x
 #define TEXTO(x) TEXTO_(x)
 // O servidor le a versao nesta marca, dentro do proprio binario.
@@ -35,7 +37,8 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 // Ciclo: acorda do deep sleep a cada ACORDAR_S, le a temperatura do chip
 // (ainda frio) e a do ar (termistor), mede a distancia (media dos 50% centrais de NUM_AMOSTRAS
 // disparos) e so liga o WiFi para enviar se o nivel mudou MUDANCA_CM ou se ja
-// passou INTERVALO_ENVIO_S. Envia com POST /api/readings e o token do
+// chegou a hora do envio: minutos multiplos de 5 (:00, :05, :10...), pelo
+// relogio interno, acertado por NTP a cada envio. Envia com POST /api/readings e o token do
 // dispositivo. A exibicao fica no servidor (server/).
 //
 // Ao ligar na energia (ou reiniciar), fica acordado MANUTENCAO_MS, medindo sem
@@ -64,8 +67,10 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 #define MIN_AMOSTRAS_VALIDAS 20  // menos ecos que isso: leitura descartada
 #define INTERVALO_DISPARO_MS 60  // entre disparos (minimo recomendado: 60 ms)
 #define TIMEOUT_US 30000UL      // ~5,15 m (faixa maxima do HC-SR04)
-#define ACORDAR_S 60             // periodo entre medicoes, dormindo no intervalo
-#define INTERVALO_ENVIO_S 300    // 5 min entre envios ao servidor
+#define ACORDAR_S 60             // mede no inicio de cada minuto; divide INTERVALO_ENVIO_S
+#define INTERVALO_ENVIO_S 300    // envia em :00, :05, :10... (divide 1 hora)
+#define FUSO_S (-3 * 3600)       // horario de Brasilia, so para as mensagens
+#define NTP_ESPERA_MS 1000UL     // por servidor
 #define MANUTENCAO_MS 120000UL   // acordado apos ligar na energia
 #define INTERVALO_MEDICAO_MS 2000UL  // pausa entre medicoes quando acordado
 #define MUDANCA_CM 5.0f          // mudanca que antecipa o envio
@@ -91,6 +96,7 @@ RTC_DATA_ATTR static bool jaTentouEnviar = false;
 RTC_DATA_ATTR static bool ultimoEnvioOk = false;
 RTC_DATA_ATTR static int64_t ultimaTentativaS = 0;
 RTC_DATA_ATTR static float ultimaEnviada = -1.0f;
+RTC_DATA_ATTR static int64_t ultimoPeriodo = -1;  // periodo de 5 min ja enviado
 RTC_DATA_ATTR static bool apConhecido = false;
 RTC_DATA_ATTR static char apSsid[33] = "";
 RTC_DATA_ATTR static int32_t apCanal = 0;
@@ -106,6 +112,30 @@ static int64_t agoraS()
     struct timeval tv;
     gettimeofday(&tv, nullptr);
     return tv.tv_sec;
+}
+
+// Falso ate o primeiro acerto: ao ligar na energia, o relogio parte de 1970.
+static bool relogioCerto()
+{
+    return agoraS() > 1767225600;  // 01/01/2026
+}
+
+// Milissegundos ate o proximo multiplo de periodoS do relogio.
+static uint32_t msAteProximo(uint32_t periodoS)
+{
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    return (periodoS - (uint32_t)(tv.tv_sec % periodoS)) * 1000UL - tv.tv_usec / 1000;
+}
+
+static void imprimirHora(const char *origem)
+{
+    time_t local = agoraS() + FUSO_S;
+    struct tm t;
+    gmtime_r(&local, &t);
+    char texto[24];
+    strftime(texto, sizeof(texto), "%d/%m/%Y %H:%M:%S", &t);
+    Serial.printf("[HORA] %s (%s)\n", texto, origem);
 }
 
 static float lerTemperaturaAr()
@@ -470,6 +500,71 @@ static bool abrirPortal()
     return salvou;
 }
 
+// Consulta NTP propria: a do core pode atrasar ate 5 s o primeiro pedido, com
+// o WiFi ligado a toa.
+static bool acertarRelogioNtp()
+{
+    static const char *const SERVIDORES[] = {"a.st1.ntp.br", "pool.ntp.org", "time.google.com"};
+    for (const char *nome : SERVIDORES) {
+        IPAddress ip;
+        WiFiUDP udp;
+        if (!WiFi.hostByName(nome, ip) || !udp.begin(10000 + esp_random() % 50000)) {
+            continue;
+        }
+        uint8_t pacote[48] = {0x23};  // NTP versao 4, cliente
+        uint8_t marca[8];             // o servidor devolve: descarta resposta alheia
+        esp_fill_random(marca, sizeof(marca));
+        memcpy(pacote + 40, marca, sizeof(marca));
+        udp.beginPacket(ip, 123);
+        udp.write(pacote, sizeof(pacote));
+        uint32_t inicio = millis();
+        bool enviado = udp.endPacket();
+        while (enviado && millis() - inicio < NTP_ESPERA_MS) {
+            if (udp.parsePacket() < 48) {
+                delay(2);
+                continue;
+            }
+            uint32_t idaVolta = millis() - inicio;
+            udp.read(pacote, sizeof(pacote));
+            if ((pacote[0] & 7) != 4 || pacote[1] == 0 || pacote[1] > 15
+                || memcmp(pacote + 24, marca, sizeof(marca)) != 0) {
+                continue;
+            }
+            uint32_t seg = (uint32_t)pacote[40] << 24 | (uint32_t)pacote[41] << 16
+                | (uint32_t)pacote[42] << 8 | pacote[43];
+            uint32_t frac = (uint32_t)pacote[44] << 24 | (uint32_t)pacote[45] << 16
+                | (uint32_t)pacote[46] << 8 | pacote[47];
+            int64_t us = (int64_t)(uint32_t)(seg - 2208988800UL) * 1000000LL
+                + (((uint64_t)frac * 1000000ULL) >> 32) + idaVolta * 500LL;
+            struct timeval antes;
+            gettimeofday(&antes, nullptr);
+            if (relogioCerto()) {
+                int64_t desvio = us - (antes.tv_sec * 1000000LL + antes.tv_usec);
+                Serial.printf("[HORA] desvio do relogio interno: %ld ms\n", (long)(desvio / 1000));
+            }
+            struct timeval novo = {(time_t)(us / 1000000), (suseconds_t)(us % 1000000)};
+            settimeofday(&novo, nullptr);
+            imprimirHora(nome);
+            return true;
+        }
+        Serial.printf("[HORA] sem resposta de %s\n", nome);
+    }
+    return false;
+}
+
+// Reserva, se a rede bloquear NTP: cabecalho Date da resposta do servidor
+// (precisao de 1 s), sempre em GMT: "Thu, 24 Dec 2026 14:11:42 GMT".
+static void acertarRelogioHttp(const String &data)
+{
+    struct tm t = {};
+    if (strptime(data.c_str(), "%a, %d %b %Y %H:%M:%S", &t) == nullptr) {
+        return;
+    }
+    struct timeval novo = {mktime(&t), 0};  // sem TZ definido, mktime usa UTC
+    settimeofday(&novo, nullptr);
+    imprimirHora("servidor HTTP");
+}
+
 #if defined(USE_HTTPS)
 static bool aguardandoConfirmacao = false;
 static uint32_t versaoOferecida = 0;
@@ -545,7 +640,7 @@ static void atualizarFirmware(uint32_t versao)
 }
 #endif
 
-static bool enviarLeitura(float distanciaCm)
+static bool enviarLeitura(float distanciaCm, bool acertarHora)
 {
     String url = String(SERVER_URL) + "/api/readings";
     String body = "{\"distance_cm\":" + String(distanciaCm, 1);
@@ -571,10 +666,13 @@ static bool enviarLeitura(float distanciaCm)
     http.addHeader("Authorization", String("Bearer ") + DEVICE_TOKEN);
 #if defined(USE_HTTPS)
     http.addHeader("X-Firmware-Version", String(FIRMWARE_VERSION));
-    const char *cabecalhos[] = {"X-Firmware-Available"};
-    http.collectHeaders(cabecalhos, 1);
 #endif
+    const char *cabecalhos[] = {"X-Firmware-Available", "Date"};
+    http.collectHeaders(cabecalhos, 2);
     int codigo = http.POST(body);
+    if (codigo > 0 && acertarHora) {
+        acertarRelogioHttp(http.header("Date"));
+    }
     if (codigo == 201) {
 #if defined(USE_HTTPS)
         confirmarFirmware();
@@ -595,11 +693,9 @@ static void dormir()
     if (WiFi.getMode() != WIFI_OFF) {
         WiFi.disconnect(true);
     }
-    // Desconta o tempo acordado, para manter o periodo de ACORDAR_S.
-    uint32_t acordadoMs = acordouDoSono ? millis() : 0;
-    uint32_t dormirMs = ACORDAR_S * 1000UL;
-    dormirMs = acordadoMs + 1000UL < dormirMs ? dormirMs - acordadoMs : 1000UL;
-    Serial.printf("Dormindo %lu s\n", (unsigned long)(dormirMs / 1000));
+    // Ate o inicio do proximo minuto (sem hora certa, do relogio provisorio).
+    uint32_t dormirMs = msAteProximo(ACORDAR_S);
+    Serial.printf("Dormindo %lu ms\n", (unsigned long)dormirMs);
     Serial.flush();
     esp_sleep_enable_timer_wakeup((uint64_t)dormirMs * 1000ULL);
     esp_deep_sleep_start();
@@ -635,6 +731,14 @@ void setup()
 
 void loop()
 {
+    // Acordou um pouco antes do minuto: espera, para nao medir duas vezes.
+    uint32_t faltaMinutoMs = msAteProximo(ACORDAR_S);
+    if (acordouDoSono && faltaMinutoMs < 3000UL) {
+        delay(faltaMinutoMs);
+    }
+    int64_t periodo = agoraS() / INTERVALO_ENVIO_S;
+    bool horaCerta = relogioCerto();
+
     temperaturaAr = lerTemperaturaAr();
     float distanciaCm = distanciaMediaCentralCm();
     bool valida = distanciaCm >= 0.0f;
@@ -642,9 +746,10 @@ void loop()
         Serial.println("Leitura invalida: ecos insuficientes (timeout)");
     }
 
-    // Tolerancia de meio periodo: o relogio do sono varia um pouco.
+    // Sem hora certa, conta o intervalo desde a ultima tentativa.
     bool envioVencido = !jaTentouEnviar
-        || agoraS() - ultimaTentativaS >= INTERVALO_ENVIO_S - ACORDAR_S / 2;
+        || (horaCerta ? periodo != ultimoPeriodo
+                      : agoraS() - ultimaTentativaS >= INTERVALO_ENVIO_S - ACORDAR_S / 2);
     // Envio antecipado: o nivel mudou e uma segunda medicao confirma. Se o
     // ultimo envio falhou, espera o prazo normal, para poupar energia.
     bool mudou = false;
@@ -656,9 +761,19 @@ void loop()
 
     if (valida && (envioVencido || mudou)) {
         jaTentouEnviar = true;
+        bool conectado = WiFi.status() == WL_CONNECTED || conectarWifi();
+        bool ntpOk = conectado && acertarRelogioNtp();
+        // Relogio interno adiantado: espera a hora certa para enviar.
+        if (ntpOk && horaCerta && !mudou && agoraS() / INTERVALO_ENVIO_S < periodo) {
+            uint32_t faltamMs = msAteProximo(INTERVALO_ENVIO_S);
+            if (faltamMs < 30000UL) {
+                delay(faltamMs);
+            }
+        }
+        ultimoEnvioOk = conectado && enviarLeitura(distanciaCm, !ntpOk);
         ultimaTentativaS = agoraS();
-        ultimoEnvioOk = (WiFi.status() == WL_CONNECTED || conectarWifi())
-            && enviarLeitura(distanciaCm);
+        // Nunca antes do periodo atendido: sem NTP, o relogio pode ter voltado.
+        ultimoPeriodo = max(agoraS() / INTERVALO_ENVIO_S, horaCerta ? periodo : (int64_t)-1);
         if (ultimoEnvioOk) {
             ultimaEnviada = distanciaCm;
         }

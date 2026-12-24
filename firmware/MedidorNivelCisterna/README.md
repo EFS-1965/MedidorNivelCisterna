@@ -3,13 +3,15 @@
 ESP32-C3 SuperMini + HC-SR04. O ESP32 **apenas coleta e envia**; a exibição
 (nível em cm/% e gráfico das últimas 24 h) fica no servidor (ver `server/`).
 
-Para economizar energia, a placa dorme (deep sleep) e, a cada **1 minuto**:
+Para economizar energia, a placa dorme (deep sleep) e, no início de
+cada **minuto**:
 
 1. acorda e lê a temperatura do chip e a do ar (termistor);
 2. mede a distância ao espelho da água (35 disparos), com o WiFi desligado;
-3. só liga o WiFi e envia se a distância mudou 5 cm ou mais, ou se já se
-   passaram **5 minutos** do último envio;
-4. verifica se há firmware novo e volta a dormir.
+3. só liga o WiFi e envia se a distância mudou 5 cm ou mais, ou nos
+   minutos múltiplos de **5** (:00, :05, :10…);
+4. ao enviar, acerta o relógio interno por NTP;
+5. verifica se há firmware novo e volta a dormir.
 
 Nos **2 minutos** após ligar na energia ou reiniciar, a placa fica acordada
 e mede sem parar: é a hora de instalar o sensor ou usar a porta USB, que
@@ -19,6 +21,10 @@ A temperatura do chip é só para observação. A do **ar** corrige a velocidade
 som: a placa envia a distância calculada a 20 °C e a temperatura, e o servidor
 faz a correção. Com o termistor em curto ou aberto, a placa envia só a
 distância, que fica sem correção.
+
+O relógio continua contando durante o sono. Se a rede bloquear o NTP, a placa usa
+a hora informada pelo servidor. Logo após ligar, ela envia uma vez fora do
+horário para se acertar.
 
 ## Pinos
 

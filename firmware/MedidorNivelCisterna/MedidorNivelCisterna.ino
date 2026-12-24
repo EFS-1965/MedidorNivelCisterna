@@ -1,17 +1,19 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <Preferences.h>
 #include <esp_sleep.h>
 #include <sys/time.h>
 #if defined(USE_HTTPS)
 #include <WiFiClientSecure.h>
 #include <HTTPUpdate.h>
-#include <Preferences.h>
 #include <esp_ota_ops.h>
 #endif
 
 // Versao do firmware: aumente a cada publicacao (firmware/publicar_ota.sh).
-#define FIRMWARE_VERSION 8
+#define FIRMWARE_VERSION 9
 #define TEXTO_(x) #x
 #define TEXTO(x) TEXTO_(x)
 // O servidor le a versao nesta marca, dentro do proprio binario.
@@ -37,10 +39,11 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 // dispositivo. A exibicao fica no servidor (server/).
 //
 // Ao ligar na energia (ou reiniciar), fica acordado MANUTENCAO_MS, medindo sem
-// parar: serve para instalar o sensor e gravar por USB.
+// parar: serve para instalar o sensor e gravar por USB. Se nenhuma rede salva
+// conectar, abre a rede PORTAL_SSID, com uma pagina para cadastrar o WiFi.
 // ---------------------------------------------------------------------------
 
-#include "secrets.h"  // WIFI_SSID, WIFI_PASSWORD, SERVER_URL, DEVICE_TOKEN
+#include "secrets.h"  // REDES_INICIAIS, PORTAL_SENHA, SERVER_URL, DEVICE_TOKEN
 
 #define TRIG_PIN 7
 #define ECHO_PIN 10
@@ -69,6 +72,9 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 #define WIFI_TIMEOUT_MS 20000UL  // tempo maximo para conectar ao WiFi
 #define WIFI_RAPIDO_MS 8000UL    // idem, no AP ja conhecido (sem varredura)
 #define HTTP_TIMEOUT_MS 10000UL
+#define MAX_REDES 8              // redes guardadas; a mais antiga da lugar
+#define PORTAL_SSID "Cisterna-Config"
+#define PORTAL_MS 300000UL       // fecha apos 5 min sem uso
 // Apos uma atualizacao, prazo para enviar uma leitura com sucesso. Sem isso,
 // a placa volta sozinha a versao anterior.
 #define PRAZO_CONFIRMACAO_MS 900000UL  // 15 min
@@ -86,6 +92,7 @@ RTC_DATA_ATTR static bool ultimoEnvioOk = false;
 RTC_DATA_ATTR static int64_t ultimaTentativaS = 0;
 RTC_DATA_ATTR static float ultimaEnviada = -1.0f;
 RTC_DATA_ATTR static bool apConhecido = false;
+RTC_DATA_ATTR static char apSsid[33] = "";
 RTC_DATA_ATTR static int32_t apCanal = 0;
 RTC_DATA_ATTR static uint8_t apBssid[6] = {0};
 
@@ -171,6 +178,83 @@ static float distanciaMediaCentralCm()
     return distanciaCm;
 }
 
+// Redes WiFi na memoria interna (NVS): permanecem ao desligar e ao regravar.
+struct Rede {
+    String ssid;
+    String senha;
+};
+static Rede redes[MAX_REDES];
+static uint8_t numRedes = 0;
+
+static void salvarRedes()
+{
+    Preferences memoria;
+    memoria.begin("redes", false);
+    for (uint8_t i = 0; i < numRedes; i++) {
+        memoria.putString(("s" + String(i)).c_str(), redes[i].ssid);
+        memoria.putString(("p" + String(i)).c_str(), redes[i].senha);
+    }
+    memoria.putUChar("n", numRedes);
+    memoria.end();
+}
+
+static int procurarRede(const String &ssid)
+{
+    for (uint8_t i = 0; i < numRedes; i++) {
+        if (redes[i].ssid == ssid) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void guardarRede(const String &ssid, const String &senha)
+{
+    int i = procurarRede(ssid);
+    if (i < 0) {
+        if (numRedes == MAX_REDES) {
+            for (uint8_t j = 1; j < MAX_REDES; j++) {
+                redes[j - 1] = redes[j];
+            }
+            numRedes--;
+        }
+        i = numRedes++;
+    }
+    redes[i].ssid = ssid;
+    redes[i].senha = senha;
+}
+
+static void carregarRedes()
+{
+    Preferences memoria;
+    memoria.begin("redes", false);
+    numRedes = min((int)memoria.getUChar("n", 0), MAX_REDES);
+    for (uint8_t i = 0; i < numRedes; i++) {
+        redes[i].ssid = memoria.getString(("s" + String(i)).c_str(), "");
+        redes[i].senha = memoria.getString(("p" + String(i)).c_str(), "");
+    }
+    // Uma vez por versao, acrescenta as redes do secrets.h que faltam. As que
+    // ja existem ficam como estao: a senha pode ter sido trocada pela pagina.
+    bool semear = memoria.getUInt("versao", 0) != FIRMWARE_VERSION;
+    memoria.end();
+    if (semear) {
+        for (const auto &rede : REDES_INICIAIS) {
+            if (procurarRede(rede.ssid) < 0) {
+                guardarRede(rede.ssid, rede.senha);
+            }
+        }
+        salvarRedes();
+        memoria.begin("redes", false);
+        memoria.putUInt("versao", FIRMWARE_VERSION);
+        memoria.end();
+    }
+    Serial.printf("[WIFI] %u rede(s) na memoria:", (unsigned)numRedes);
+    for (uint8_t i = 0; i < numRedes; i++) {
+        Serial.printf(" '%s'", redes[i].ssid.c_str());
+    }
+    Serial.println();
+}
+
 // Configuracao do radio STA — padrao do gateway PhytoFlow (WiFiBestAPGateway.h):
 //  - modem sleep desligado (com ele a placa associava e caia em sinal fraco);
 //  - sem reconexao automatica do core: quem decide quando/onde conectar e
@@ -218,11 +302,12 @@ static bool aguardarConexao(uint32_t limiteMs)
     if (WiFi.status() != WL_CONNECTED) {
         return false;
     }
+    strlcpy(apSsid, WiFi.SSID().c_str(), sizeof(apSsid));
     apCanal = WiFi.channel();
     memcpy(apBssid, WiFi.BSSID(), sizeof(apBssid));
     apConhecido = true;
-    Serial.printf("WiFi conectado em %lu ms: %s\n", (unsigned long)(millis() - inicio),
-                  WiFi.localIP().toString().c_str());
+    Serial.printf("WiFi conectado a '%s' em %lu ms: %s\n", apSsid,
+                  (unsigned long)(millis() - inicio), WiFi.localIP().toString().c_str());
     return true;
 }
 
@@ -230,18 +315,20 @@ static bool conectarWifi()
 {
     // Atalho: direto no ultimo AP, sem varredura. Se ele mudou de canal ou
     // sumiu, segue para a conexao completa abaixo.
-    if (apConhecido) {
-        apConhecido = false;
+    int conhecida = apConhecido ? procurarRede(apSsid) : -1;
+    apConhecido = false;
+    if (conhecida >= 0) {
         configurarSta();
         WiFi.setScanMethod(WIFI_FAST_SCAN);
-        WiFi.begin(WIFI_SSID, WIFI_PASSWORD, apCanal, apBssid);
+        WiFi.begin(redes[conhecida].ssid.c_str(), redes[conhecida].senha.c_str(),
+                   apCanal, apBssid);
         if (aguardarConexao(WIFI_RAPIDO_MS)) {
             return true;
         }
         Serial.println("[WIFI] AP conhecido nao respondeu; varrendo.");
     }
 
-    // Scan previo: so tenta conectar se o SSID estiver visivel (padrao do
+    // Scan previo: so tenta as redes salvas que estiverem visiveis (padrao do
     // gateway PhytoFlow). A varredura exige o radio livre.
     configurarSta();
     desligarWifi();
@@ -252,32 +339,135 @@ static bool conectarWifi()
         delay(200);
         total = WiFi.scanNetworks(false, false);
     }
-    bool visivel = false;
-    for (int i = 0; i < total; i++) {
-        if (WiFi.SSID(i) == WIFI_SSID) {
-            Serial.printf("[WIFI] '%s' visivel (canal %d, %d dBm)\n",
-                          WIFI_SSID, (int)WiFi.channel(i), (int)WiFi.RSSI(i));
-            visivel = true;
-            break;
+    int sinal[MAX_REDES];
+    for (uint8_t r = 0; r < numRedes; r++) {
+        sinal[r] = INT_MIN;  // nao visivel
+        for (int i = 0; i < total; i++) {
+            if (WiFi.SSID(i) == redes[r].ssid) {
+                sinal[r] = max(sinal[r], (int)WiFi.RSSI(i));
+            }
         }
     }
     WiFi.scanDelete();
-    if (!visivel) {
-        Serial.printf("[WIFI] '%s' nao visivel no scan (%d rede(s) vista(s))\n",
-                      WIFI_SSID, total);
-        return false;
+
+    // Da mais forte para a mais fraca, uma tentativa por rede em cada ciclo:
+    // tentativas repetidas seguidas geram AUTH_EXPIRE em cascata no roteador
+    // (visto no SapFlow).
+    while (true) {
+        int melhor = -1;
+        for (uint8_t r = 0; r < numRedes; r++) {
+            if (sinal[r] != INT_MIN && (melhor < 0 || sinal[r] > sinal[melhor])) {
+                melhor = r;
+            }
+        }
+        if (melhor < 0) {
+            Serial.printf("[WIFI] nenhuma rede salva conectou (%d vista(s) no scan)\n", total);
+            return false;
+        }
+        Serial.printf("[WIFI] tentando '%s' (%d dBm)\n", redes[melhor].ssid.c_str(), sinal[melhor]);
+        sinal[melhor] = INT_MIN;
+        configurarSta();
+        desligarWifi();
+        WiFi.begin(redes[melhor].ssid.c_str(), redes[melhor].senha.c_str());
+        if (aguardarConexao(WIFI_TIMEOUT_MS)) {
+            return true;
+        }
+        Serial.printf("WiFi nao conectou (status %d)\n", (int)WiFi.status());
+    }
+}
+
+// Nomes de redes vizinhas vao para a pagina: sem escapar, seriam HTML alheio.
+static String escaparHtml(const String &texto)
+{
+    String saida;
+    for (size_t i = 0; i < texto.length(); i++) {
+        char c = texto[i];
+        if (c == '&') saida += "&amp;";
+        else if (c == '<') saida += "&lt;";
+        else if (c == '>') saida += "&gt;";
+        else if (c == '"') saida += "&quot;";
+        else saida += c;
+    }
+    return saida;
+}
+
+// Cria a rede PORTAL_SSID com uma pagina para cadastrar o WiFi pelo celular.
+// Devolve true se uma rede foi salva.
+static bool abrirPortal()
+{
+    WiFi.mode(WIFI_STA);
+    int total = WiFi.scanNetworks(false, false);
+    String opcoes;
+    for (int i = 0; i < total; i++) {
+        if (WiFi.SSID(i).length() > 0) {
+            opcoes += "<option value=\"" + escaparHtml(WiFi.SSID(i)) + "\">";
+        }
+    }
+    WiFi.scanDelete();
+    String salvas;
+    for (uint8_t i = 0; i < numRedes; i++) {
+        salvas += "<li>" + escaparHtml(redes[i].ssid) + "</li>";
     }
 
-    // Uma tentativa por ciclo: tentativas repetidas seguidas geram
-    // AUTH_EXPIRE em cascata no roteador (visto no SapFlow).
-    configurarSta();
-    desligarWifi();
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    if (aguardarConexao(WIFI_TIMEOUT_MS)) {
-        return true;
+    WiFi.mode(WIFI_AP);
+    if (!WiFi.softAP(PORTAL_SSID, PORTAL_SENHA)) {
+        Serial.println("[PORTAL] nao foi possivel criar a rede.");
+        WiFi.mode(WIFI_STA);
+        return false;
     }
-    Serial.printf("WiFi nao conectou (status %d)\n", (int)WiFi.status());
-    return false;
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    IPAddress ip = WiFi.softAPIP();
+    Serial.printf("[PORTAL] rede '%s' aberta: http://%s\n", PORTAL_SSID, ip.toString().c_str());
+
+    DNSServer dns;
+    dns.start(53, "*", ip);  // faz o celular abrir a pagina sozinho
+    WebServer servidor(80);
+    uint32_t ultimoUso = millis();
+    bool salvou = false;
+    auto pagina = [&](const String &aviso) {
+        ultimoUso = millis();
+        servidor.send(200, "text/html; charset=utf-8",
+            "<!DOCTYPE html><html lang=pt-BR><meta name=viewport content='width=device-width'>"
+            "<title>Cisterna</title><style>body{font:18px sans-serif;max-width:26em;margin:1em auto;"
+            "padding:0 1em}input,button{font:inherit;width:100%;padding:.6em;margin:.3em 0 1em;"
+            "box-sizing:border-box}</style><h1>WiFi da cisterna</h1><p><b>" + aviso + "</b></p>"
+            "<form method=post action=/salvar><label>Rede (2,4 GHz)<input name=ssid list=redes "
+            "maxlength=32 required autocapitalize=none></label><datalist id=redes>" + opcoes
+            + "</datalist><label>Senha<input name=senha type=password maxlength=63></label>"
+            "<button>Salvar</button></form><p>Redes salvas:</p><ul>" + salvas + "</ul></html>");
+    };
+    servidor.on("/", HTTP_GET, [&]() { pagina(""); });
+    servidor.on("/salvar", HTTP_POST, [&]() {
+        String ssid = servidor.arg("ssid");
+        String senha = servidor.arg("senha");
+        if (ssid.length() == 0 || ssid.length() > 32) {
+            pagina("Informe o nome da rede.");
+        } else if (senha.length() != 0 && (senha.length() < 8 || senha.length() > 63)) {
+            pagina("A senha deve ter de 8 a 63 caracteres.");
+        } else {
+            guardarRede(ssid, senha);
+            salvarRedes();
+            salvou = true;
+            pagina("Rede salva. A placa vai se conectar; se falhar, esta pagina volta.");
+        }
+    });
+    servidor.onNotFound([&]() {
+        servidor.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/");
+        servidor.send(302, "text/plain", "");
+    });
+    servidor.begin();
+    while (!salvou && millis() - ultimoUso < PORTAL_MS) {
+        dns.processNextRequest();
+        servidor.handleClient();
+        delay(5);
+    }
+    delay(1000);  // termina de entregar a resposta
+    servidor.stop();
+    dns.stop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    Serial.println(salvou ? "[PORTAL] rede salva." : "[PORTAL] fechado sem uso.");
+    return salvou;
 }
 
 #if defined(USE_HTTPS)
@@ -436,6 +626,11 @@ void setup()
 #if defined(USE_HTTPS)
     verificarEstadoOta();
 #endif
+    carregarRedes();
+    if (!acordouDoSono) {
+        while (!conectarWifi() && abrirPortal()) {
+        }
+    }
 }
 
 void loop()

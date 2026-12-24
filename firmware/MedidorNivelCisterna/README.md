@@ -54,8 +54,8 @@ para outro pino analógico (`NTC_PIN`; GPIO0 ou GPIO1).
 
    O `150.0` é a altura do sensor acima do fundo da cisterna, em cm.
 
-2. Copie `secrets.h.example` para `secrets.h` e preencha WiFi, URL do
-   servidor e o token. O `secrets.h` está no `.gitignore` — nunca
+2. Copie `secrets.h.example` para `secrets.h` e preencha as redes WiFi, a
+   senha da página de configuração, a URL do servidor e o token. O `secrets.h` está no `.gitignore` — nunca
    compartilhe nem faça commit dele.
 
 3. Compile e grave:
@@ -69,6 +69,24 @@ para outro pino analógico (`NTC_PIN`; GPIO0 ou GPIO1).
    `--build-property "compiler.cpp.extra_flags=-DUSE_HTTPS"`: o
    certificado raiz ISRG Root X1 vem embutido em `certificates.h` e o
    cliente valida a cadeia do servidor.
+
+## Redes WiFi
+
+A placa guarda até **8 redes na memória interna** e usa a de melhor sinal. Elas
+permanecem ao desligar e ao regravar. As de `secrets.h` são copiadas na primeira
+partida de cada versão; as já guardadas não são alteradas.
+
+Para cadastrar outra rede sem reprogramar:
+
+1. No local novo, desligue e ligue a placa. Sem rede conhecida, ela cria a rede
+   **Cisterna-Config** (senha: `PORTAL_SENHA`, em `secrets.h`).
+2. Conecte o celular a ela. Se a página não abrir sozinha, acesse
+   `http://192.168.4.1`.
+3. Escolha a rede (só 2,4 GHz), digite a senha e salve.
+
+A página fecha após 5 minutos sem uso, e a placa volta ao ciclo normal. Se o
+roteador estiver fora do ar quando ela ligar, isso também acontece: ela tenta as
+redes salvas de novo nos envios seguintes.
 
 ## Atualização pelo WiFi (OTA)
 
@@ -86,10 +104,8 @@ HTTPS, confere e reinicia. O painel mostra a versão instalada.
   publique com um número maior.
 - **Falta de internet:** se a rede cair logo após a atualização, a versão
   também é revertida. Basta publicá-la com outro número.
-- **Troca de WiFi:** a rede e a senha vão dentro do firmware. Publique a
-  versão com os dados novos antes de trocar o roteador e só o troque depois;
-  se a placa não achar a rede nova em 15 minutos, volta à antiga.
-- O `.bin` contém a senha do WiFi e o token: não o compartilhe.
+- **Troca de WiFi:** não exige atualização; veja "Redes WiFi".
+- O `.bin` contém as senhas do WiFi e o token: não o compartilhe.
 
 ## Comportamento
 

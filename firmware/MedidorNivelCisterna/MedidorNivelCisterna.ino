@@ -30,7 +30,7 @@
 #define NUM_AMOSTRAS 7           // disparos por leitura; usa-se a mediana
 #define MIN_AMOSTRAS_VALIDAS 4   // menos ecos que isso: leitura descartada
 #define TIMEOUT_US 30000UL      // ~5,15 m (faixa maxima do HC-SR04)
-#define INTERVALO_ENVIO_MS 30000UL  // TESTE: 30 s entre envios; em uso normal, 300000UL (5 min)
+#define INTERVALO_ENVIO_MS 300000UL  // 5 min entre envios ao servidor
 #define INTERVALO_MEDICAO_MS 2000UL  // pausa entre medicoes
 #define MUDANCA_CM 5.0f          // mudanca que antecipa o envio
 #define WIFI_TIMEOUT_MS 20000UL  // tempo maximo para conectar ao WiFi

@@ -9,7 +9,7 @@
 #endif
 
 // Versao do firmware: aumente a cada publicacao (firmware/publicar_ota.sh).
-#define FIRMWARE_VERSION 4
+#define FIRMWARE_VERSION 5
 #define TEXTO_(x) #x
 #define TEXTO(x) TEXTO_(x)
 // O servidor le a versao nesta marca, dentro do proprio binario.
@@ -27,8 +27,8 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 // distancia ate a superficie da agua. O servidor converte para nivel usando
 // a altura cadastrada para o sensor (ver server/backend/app/admin.py).
 //
-// O ESP32 apenas coleta e envia: mede a distancia a cada ~2 s (mediana de
-// NUM_AMOSTRAS disparos) e faz POST /api/readings com o token do dispositivo
+// O ESP32 apenas coleta e envia: mede a distancia a cada ~4 s (media dos
+// 50% centrais de NUM_AMOSTRAS disparos) e faz POST /api/readings com o token do dispositivo
 // a cada INTERVALO_ENVIO_MS, ou antes se o nivel mudar MUDANCA_CM. A exibicao fica no servidor (server/).
 // ---------------------------------------------------------------------------
 
@@ -37,8 +37,9 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 #define TRIG_PIN 7
 #define ECHO_PIN 10
 
-#define NUM_AMOSTRAS 7           // disparos por leitura; usa-se a mediana
-#define MIN_AMOSTRAS_VALIDAS 4   // menos ecos que isso: leitura descartada
+#define NUM_AMOSTRAS 35          // disparos por leitura
+#define MIN_AMOSTRAS_VALIDAS 20  // menos ecos que isso: leitura descartada
+#define INTERVALO_DISPARO_MS 60  // entre disparos (minimo recomendado: 60 ms)
 #define TIMEOUT_US 30000UL      // ~5,15 m (faixa maxima do HC-SR04)
 #define INTERVALO_ENVIO_MS 300000UL  // 5 min entre envios ao servidor
 #define INTERVALO_MEDICAO_MS 2000UL  // pausa entre medicoes
@@ -66,21 +67,27 @@ static uint32_t pulseMicros()
     return pulseIn(ECHO_PIN, HIGH, TIMEOUT_US);
 }
 
-static float distanciaMedianaCm()
+// Media dos 50% centrais: descarta o quarto mais baixo e o mais alto (ecos
+// espurios) e tira a media do resto. O HC-SR04 varia em degraus de ~0,43 cm
+// (um ciclo de 40 kHz); a media resolve valores entre eles, a mediana nao.
+static float distanciaMediaCentralCm()
 {
     uint32_t amostras[NUM_AMOSTRAS];
     uint8_t validas = 0;
     for (uint8_t i = 0; i < NUM_AMOSTRAS; i++) {
+        uint32_t inicio = millis();
         uint32_t t = pulseMicros();
         if (t > 0) {
             amostras[validas++] = t;
         }
-        delay(50);
+        uint32_t decorrido = millis() - inicio;
+        if (decorrido < INTERVALO_DISPARO_MS) {
+            delay(INTERVALO_DISPARO_MS - decorrido);
+        }
     }
     if (validas < MIN_AMOSTRAS_VALIDAS) {
         return -1.0f;
     }
-    // Mediana: descarta ecos espurios de paredes/canos, sem usar a media.
     for (uint8_t i = 1; i < validas; i++) {
         uint32_t v = amostras[i];
         uint8_t j = i;
@@ -90,7 +97,16 @@ static float distanciaMedianaCm()
         }
         amostras[j] = v;
     }
-    return (amostras[validas / 2] / 2.0f) * 0.0343f;
+    uint8_t corte = validas / 4;
+    uint32_t soma = 0;
+    for (uint8_t i = corte; i < validas - corte; i++) {
+        soma += amostras[i];
+    }
+    float mediaUs = (float)soma / (validas - 2 * corte);
+    float distanciaCm = (mediaUs / 2.0f) * 0.0343f;
+    Serial.printf("Medida: %.2f cm (%u ecos em %u)\n", distanciaCm,
+                  (unsigned)validas, (unsigned)NUM_AMOSTRAS);
+    return distanciaCm;
 }
 
 // Configuracao do radio STA — padrao do gateway PhytoFlow (WiFiBestAPGateway.h):
@@ -314,7 +330,7 @@ void loop()
     static float anterior = -1.0f;       // medicao anterior (-1 = invalida)
     static float ultimaEnviada = -1.0f;
 
-    float distanciaCm = distanciaMedianaCm();
+    float distanciaCm = distanciaMediaCentralCm();
     bool valida = distanciaCm >= 0.0f;
     bool cicloVencido = primeiroCiclo || millis() - ultimoCiclo >= INTERVALO_ENVIO_MS;
     // Envio antecipado: o nivel mudou e a medicao seguinte confirmou.

@@ -188,6 +188,9 @@ export default function App() {
               Distância ao espelho da água: {latest.distance_cm.toFixed(1)} cm · Altura do sensor: {latest.sensor_height_cm.toFixed(0)} cm
             </p>
             <p className="meta">Última leitura: {formatTime(latest.received_at)}</p>
+            {latest.air_temp_c !== null && (
+              <p className="meta">Temperatura do ar: {latest.air_temp_c.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C (corrige a distância)</p>
+            )}
             {latest.chip_temp_c !== null && (
               <p className="meta">Temperatura do chip: {latest.chip_temp_c.toLocaleString('pt-BR', { minimumFractionDigits: 1 })} °C (em observação)</p>
             )}

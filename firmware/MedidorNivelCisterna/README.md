@@ -5,7 +5,7 @@ ESP32-C3 SuperMini + HC-SR04. O ESP32 **apenas coleta e envia**; a exibição
 
 Para economizar energia, a placa dorme (deep sleep) e, a cada **1 minuto**:
 
-1. acorda e lê a temperatura do chip, ainda perto da ambiente;
+1. acorda e lê a temperatura do chip e a do ar (termistor);
 2. mede a distância ao espelho da água (35 disparos), com o WiFi desligado;
 3. só liga o WiFi e envia se a distância mudou 5 cm ou mais, ou se já se
    passaram **5 minutos** do último envio;
@@ -15,7 +15,10 @@ Nos **2 minutos** após ligar na energia ou reiniciar, a placa fica acordada
 e mede sem parar: é a hora de instalar o sensor ou usar a porta USB, que
 some enquanto ela dorme. Se a porta não aparecer, desligue e ligue a placa.
 
-A temperatura do chip é só para observação: ainda não corrige a medida.
+A temperatura do chip é só para observação. A do **ar** corrige a velocidade do
+som: a placa envia a distância calculada a 20 °C e a temperatura, e o servidor
+faz a correção. Com o termistor em curto ou aberto, a placa envia só a
+distância, que fica sem correção.
 
 ## Pinos
 
@@ -23,10 +26,23 @@ A temperatura do chip é só para observação: ainda não corrige a medida.
 |---|---|---|
 | TRIG | 7 | D7 |
 | ECHO | 10 | D10 |
+| Termistor (NTC) | 3 | D3 |
+
+Termistor NTC de 10k (B = 3950) em série com um resistor de 10k:
+
+```
+3V3 ── 10k ──┬── NTC 10k ── GND
+             └── GPIO3 (capacitor de 100 nF ao GND, opcional)
+```
+
+Use 3,3 V, nunca 5 V: os pinos do ESP32-C3 não toleram 5 V. Para calibrar,
+compare com um termômetro e preencha **Ajuste do termistor** nos parâmetros
+do painel.
 
 Vale para as versões **perfurada** e **v3**. A PCB fabricada usa
 TRIG = GPIO3 e ECHO = GPIO4 (divisor R1 = 1k / R2 = 2k no ECHO): para
-gravar a PCB, altere `TRIG_PIN`/`ECHO_PIN` no `.ino`.
+gravar a PCB, altere `TRIG_PIN`/`ECHO_PIN` no `.ino` e mude o termistor
+para outro pino analógico (`NTC_PIN`; GPIO0 ou GPIO1).
 
 ## Configuração
 

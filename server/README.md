@@ -24,8 +24,9 @@ ESP32-C3 (HC-SR04) --WiFi/HTTPS--> POST /api/readings (Bearer token)
   cadastro público), senha com scrypt, sessão por cookie HttpOnly. Todo
   usuário vê os dados e pode mudar os parâmetros.
 - **Parâmetros** (botão no painel): altura do sensor, altura máxima (100%) e
-  mínima (alerta) da água, capacidade em litros e prazo do aviso de falta de
-  leitura. Só a distância é gravada, então o histórico é recalculado.
+  mínima (alerta) da água, capacidade em litros, prazo do aviso de falta de
+  leitura e ajuste do termistor. São gravados só os valores brutos (distância
+  a 20 °C e temperatura do ar), então o histórico é recalculado.
 - **Leituras antigas** (> 24 h) não são exibidas; o estado do sensor fica
   `ok`, `stale` (sem leitura há mais de 10 min, ajustável) ou `no_data`.
 
@@ -115,7 +116,7 @@ npm run build --prefix frontend
 
 | Método | Rota | Autenticação | Descrição |
 |---|---|---|---|
-| POST | `/api/readings` | Bearer (token do sensor) | Ingere `{"distance_cm": ...}` |
+| POST | `/api/readings` | Bearer (token do sensor) | Ingere `{"distance_cm": ..., "air_temp_c": ...}` (temperatura opcional) |
 | GET | `/api/level` | Sessão | Leitura mais recente com nível |
 | GET | `/api/history` | Sessão | Leituras das últimas 24 h |
 | GET | `/api/status` | Sessão | Estado do sensor (ok/stale/no_data) |

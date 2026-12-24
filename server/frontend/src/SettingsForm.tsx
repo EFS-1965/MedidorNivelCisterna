@@ -13,6 +13,7 @@ const FIELDS = [
   { key: 'min_level_cm', label: 'Altura mínima da água (cm)', hint: 'Abaixo dela, o painel mostra um alerta. Use 0 para desligar.', min: 0, max: 520, step: 'any' },
   { key: 'capacity_liters', label: 'Capacidade (litros, opcional)', hint: 'Volume na altura máxima. Supõe paredes verticais.', min: 0.1, max: undefined, step: 'any' },
   { key: 'stale_minutes', label: 'Avisar sem leituras após (min)', hint: 'Em uso normal, o sensor envia ao menos a cada 5 minutos.', min: 1, max: 1440, step: 1 },
+  { key: 'air_temp_offset_c', label: 'Ajuste do termistor (°C)', hint: 'Somado à temperatura do ar: termômetro de referência menos o valor do painel, mais o ajuste atual.', min: -10, max: 10, step: 'any' },
 ] as const
 
 type Key = (typeof FIELDS)[number]['key']
@@ -24,6 +25,7 @@ export default function SettingsForm({ settings, onSaved, onClose }: Props) {
     min_level_cm: String(settings.min_level_cm),
     capacity_liters: settings.capacity_liters === null ? '' : String(settings.capacity_liters),
     stale_minutes: String(settings.stale_minutes),
+    air_temp_offset_c: String(settings.air_temp_offset_c),
   }))
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -42,6 +44,7 @@ export default function SettingsForm({ settings, onSaved, onClose }: Props) {
           min_level_cm: Number(values.min_level_cm),
           capacity_liters: values.capacity_liters === '' ? null : Number(values.capacity_liters),
           stale_minutes: Number(values.stale_minutes),
+          air_temp_offset_c: Number(values.air_temp_offset_c),
         }),
       })
       const body = await response.json()

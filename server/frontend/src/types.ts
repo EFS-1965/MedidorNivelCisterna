@@ -12,6 +12,7 @@ export type LevelReading = {
   volume_liters: number | null
   sensor_height_cm: number
   chip_temp_c: number | null
+  air_temp_c: number | null
   measured_at: string
   received_at: string
 }
@@ -46,4 +47,5 @@ export type Settings = {
   max_level_cm: number
   capacity_liters: number | null
   stale_minutes: number
+  air_temp_offset_c: number
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import math
 import os
 import re
 import secrets
@@ -23,6 +24,7 @@ SETTINGS_COLUMNS = {
     "max_level_cm": "REAL",
     "capacity_liters": "REAL",
     "stale_minutes": "INTEGER NOT NULL DEFAULT 10",
+    "air_temp_offset_c": "REAL NOT NULL DEFAULT 0",  # somado a leitura do termistor
     "firmware_version": "INTEGER",  # informada pela placa, nao editavel
 }
 
@@ -142,8 +144,10 @@ def initialize_database() -> None:
         for name, definition in SETTINGS_COLUMNS.items():
             if name not in existing:
                 connection.execute(f"ALTER TABLE sensors ADD COLUMN {name} {definition}")
-        if "chip_temp_c" not in {row["name"] for row in connection.execute("PRAGMA table_info(readings)")}:
-            connection.execute("ALTER TABLE readings ADD COLUMN chip_temp_c REAL")
+        existing = {row["name"] for row in connection.execute("PRAGMA table_info(readings)")}
+        for name in ("chip_temp_c", "air_temp_c"):
+            if name not in existing:
+                connection.execute(f"ALTER TABLE readings ADD COLUMN {name} REAL")
 
 
 # --- Senhas e sessoes (padrao scrypt + token hasheado, como no BombaWeb) ---
@@ -302,7 +306,7 @@ def get_sensor(sensor_id: str) -> dict | None:
     with connect() as connection:
         row = connection.execute(
             "SELECT sensor_id, height_cm, min_level_cm, max_level_cm, capacity_liters, "
-            "stale_minutes, firmware_version, created_at, last_received_at FROM sensors WHERE sensor_id = ?",
+            "stale_minutes, air_temp_offset_c, firmware_version, created_at, last_received_at FROM sensors WHERE sensor_id = ?",
             (sensor_id,),
         ).fetchone()
         return _sensor_dict(row) if row else None
@@ -316,6 +320,7 @@ def update_settings(
     max_level_cm: float,
     capacity_liters: float | None,
     stale_minutes: int,
+    air_temp_offset_c: float = 0.0,
 ) -> dict:
     if not 0 < height_cm <= 520:
         raise InvalidSettingsError("A altura do sensor deve estar entre 0 e 520 cm (alcance do HC-SR04).")
@@ -327,11 +332,13 @@ def update_settings(
         raise InvalidSettingsError("A capacidade deve ser maior que zero.")
     if not 1 <= stale_minutes <= 1440:
         raise InvalidSettingsError("O aviso de falta de leitura deve ficar entre 1 e 1440 minutos.")
+    if not -10 <= air_temp_offset_c <= 10:
+        raise InvalidSettingsError("O ajuste do termistor deve ficar entre -10 e 10 °C.")
     with connect() as connection:
         connection.execute(
             "UPDATE sensors SET height_cm = ?, min_level_cm = ?, max_level_cm = ?, "
-            "capacity_liters = ?, stale_minutes = ? WHERE sensor_id = ?",
-            (height_cm, min_level_cm, max_level_cm, capacity_liters, stale_minutes, sensor_id),
+            "capacity_liters = ?, stale_minutes = ?, air_temp_offset_c = ? WHERE sensor_id = ?",
+            (height_cm, min_level_cm, max_level_cm, capacity_liters, stale_minutes, air_temp_offset_c, sensor_id),
         )
     return get_sensor(sensor_id)
 
@@ -402,14 +409,25 @@ def _validate_distance(distance_cm: float) -> float:
     return round(float(distance_cm), 2)
 
 
+def _correct_distance(distance_cm: float, air_temp_c: float | None) -> float:
+    """A placa calcula a 343 m/s (ar a 20 °C); ajusta para a temperatura medida."""
+    if air_temp_c is None:
+        return distance_cm
+    return round(distance_cm * math.sqrt((air_temp_c + 273.15) / 293.15), 2)
+
+
 def _row_to_reading(row: sqlite3.Row, sensor: dict) -> dict:
     """Converte a distancia em nivel com os parametros atuais do sensor.
 
-    So a distancia fica gravada: ao mudar um parametro, o historico e
-    recalculado. O volume supoe secao constante (paredes verticais).
+    Ficam gravados so os valores brutos (distancia a 20 °C e termistor): ao
+    mudar um parametro, o historico e recalculado. O volume supoe secao constante (paredes verticais).
     """
     height_cm, max_level_cm = sensor["height_cm"], sensor["max_level_cm"]
-    level_cm = round(max(0.0, height_cm - row["distance_cm"]), 2)
+    air_temp_c = row["air_temp_c"]
+    if air_temp_c is not None:
+        air_temp_c = round(air_temp_c + sensor["air_temp_offset_c"], 2)
+    distance_cm = _correct_distance(row["distance_cm"], air_temp_c)
+    level_cm = round(max(0.0, height_cm - distance_cm), 2)
     fraction = min(1.0, level_cm / max_level_cm)
     if level_cm > max_level_cm:
         level_state = "high"
@@ -420,13 +438,14 @@ def _row_to_reading(row: sqlite3.Row, sensor: dict) -> dict:
     capacity = sensor["capacity_liters"]
     return {
         "sensor_id": row["sensor_id"],
-        "distance_cm": row["distance_cm"],
+        "distance_cm": distance_cm,
         "level_cm": level_cm,
         "level_percent": round(fraction * 100.0, 2),
         "level_state": level_state,
         "volume_liters": None if capacity is None else round(fraction * capacity, 1),
         "sensor_height_cm": height_cm,
         "chip_temp_c": row["chip_temp_c"],
+        "air_temp_c": air_temp_c,
         "measured_at": _parse_iso(row["measured_at"]),
         "received_at": _parse_iso(row["received_at"]),
     }
@@ -437,14 +456,15 @@ def insert_reading(
     distance_cm: float,
     measured_at: datetime | None = None,
     chip_temp_c: float | None = None,
+    air_temp_c: float | None = None,
 ) -> dict:
     distance = _validate_distance(distance_cm)
     measured = (measured_at or _now()).astimezone(timezone.utc)
     with connect() as connection:
         try:
             connection.execute(
-                "INSERT INTO readings (sensor_id, distance_cm, measured_at, received_at, chip_temp_c) VALUES (?, ?, ?, ?, ?)",
-                (sensor["sensor_id"], distance, _iso(measured), _iso(_now()), chip_temp_c),
+                "INSERT INTO readings (sensor_id, distance_cm, measured_at, received_at, chip_temp_c, air_temp_c) VALUES (?, ?, ?, ?, ?, ?)",
+                (sensor["sensor_id"], distance, _iso(measured), _iso(_now()), chip_temp_c, air_temp_c),
             )
         except sqlite3.IntegrityError as exc:
             raise DuplicateReadingError("Leitura duplicada para o mesmo instante.") from exc

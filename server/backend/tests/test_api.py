@@ -2,6 +2,7 @@ import hashlib
 import os
 import tempfile
 import unittest
+from datetime import timedelta
 from unittest import mock
 
 from fastapi.testclient import TestClient
@@ -86,11 +87,11 @@ class ApiTests(unittest.TestCase):
         self._register()
         data = self.client.get("/api/settings").json()
         self.assertEqual((data["height_cm"], data["min_level_cm"], data["max_level_cm"]), (150.0, 0, 150.0))
-        valid = {"height_cm": 180, "min_level_cm": 30, "max_level_cm": 160, "capacity_liters": 5000, "stale_minutes": 20}
+        valid = {"height_cm": 180, "min_level_cm": 30, "max_level_cm": 160, "capacity_liters": 5000, "stale_minutes": 20, "air_temp_offset_c": -1.5}
         self.assertEqual(self.client.put("/api/settings", json=valid).status_code, 200)
         invalid = (
             {"min_level_cm": 160}, {"min_level_cm": -1}, {"max_level_cm": 181},
-            {"height_cm": 521}, {"capacity_liters": 0}, {"stale_minutes": 0},
+            {"height_cm": 521}, {"capacity_liters": 0}, {"stale_minutes": 0}, {"air_temp_offset_c": 10.1},
         )
         for change in invalid:
             with self.subTest(change):
@@ -173,6 +174,28 @@ class ApiTests(unittest.TestCase):
         good = self.client.post("/api/readings", json={"distance_cm": 42.0, "chip_temp_c": 27.3}, headers=headers)
         self.assertEqual(good.status_code, 201)
         self.assertEqual(self.client.get("/api/level").json()["chip_temp_c"], 27.3)
+
+    def test_air_temperature_corrects_distance(self):
+        headers = {"Authorization": f"Bearer {store.create_sensor('cisterna-1', 200.0)}"}
+        self._register()
+
+        def send(**extra):
+            return self.client.post("/api/readings", json={"distance_cm": 150.0, **extra}, headers=headers)
+
+        self.assertEqual(send(air_temp_c=200).status_code, 422)
+        with mock.patch.object(store, "_now", return_value=store._now() - timedelta(minutes=5)):
+            plain = send().json()
+        self.assertEqual((plain["distance_cm"], plain["air_temp_c"]), (150.0, None))
+        warm = send(air_temp_c=30.0).json()
+        self.assertEqual(warm["distance_cm"], 152.54)  # 150 * sqrt(303.15 / 293.15)
+        self.assertEqual(warm["level_cm"], 47.46)
+
+        # O ajuste recalcula o historico; leitura sem termistor nao muda.
+        settings = {**self.client.get("/api/settings").json(), "air_temp_offset_c": -10}
+        self.assertEqual(self.client.put("/api/settings", json=settings).status_code, 200)
+        points = self.client.get("/api/history").json()["points"]
+        self.assertEqual([point["distance_cm"] for point in points], [150.0, 150.0])
+        self.assertEqual(self.client.get("/api/level").json()["air_temp_c"], 20.0)
 
     def test_reading_invalid_distance_returns_422(self):
         token = store.create_sensor("cisterna-1", 150.0)

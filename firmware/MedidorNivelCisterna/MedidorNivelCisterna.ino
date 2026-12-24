@@ -11,7 +11,7 @@
 #endif
 
 // Versao do firmware: aumente a cada publicacao (firmware/publicar_ota.sh).
-#define FIRMWARE_VERSION 7
+#define FIRMWARE_VERSION 8
 #define TEXTO_(x) #x
 #define TEXTO(x) TEXTO_(x)
 // O servidor le a versao nesta marca, dentro do proprio binario.
@@ -24,13 +24,14 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 // docs/perfurada_ligacoes.md e README.md):
 //   TRIG  -> GPIO7  (D7)
 //   ECHO  -> GPIO10 (D10), atras de divisor 1k/2k (o HC-SR04 sai com 5 V)
+//   NTC   -> GPIO3  (D3): 3V3 -- 10k --+-- NTC 10k -- GND, GPIO no meio
 //
 // O sensor fica na parte alta da cisterna apontando para baixo: mede-se a
 // distancia ate a superficie da agua. O servidor converte para nivel usando
 // a altura cadastrada para o sensor (ver server/backend/app/admin.py).
 //
 // Ciclo: acorda do deep sleep a cada ACORDAR_S, le a temperatura do chip
-// (ainda frio), mede a distancia (media dos 50% centrais de NUM_AMOSTRAS
+// (ainda frio) e a do ar (termistor), mede a distancia (media dos 50% centrais de NUM_AMOSTRAS
 // disparos) e so liga o WiFi para enviar se o nivel mudou MUDANCA_CM ou se ja
 // passou INTERVALO_ENVIO_S. Envia com POST /api/readings e o token do
 // dispositivo. A exibicao fica no servidor (server/).
@@ -43,6 +44,18 @@ static const char MARCA_VERSAO[] = "MEDIDOR_FW_VERSION=" TEXTO(FIRMWARE_VERSION)
 
 #define TRIG_PIN 7
 #define ECHO_PIN 10
+#define NTC_PIN 3
+
+// Termistor do ar. O servidor corrige a velocidade do som com ele: a distancia
+// enviada e sempre calculada a 20 C.
+#define NTC_R25 10000.0f         // ohms a 25 C
+#define NTC_B 3950.0f
+#define NTC_R_SERIE 10000.0f     // resistor entre 3V3 e o GPIO
+#define NTC_ALIMENTACAO_MV 3300.0f
+#define NTC_AMOSTRAS 64
+// Fora desta faixa (cerca de 3 a 100 C): termistor em curto ou aberto.
+#define NTC_MIN_MV 200.0f
+#define NTC_MAX_MV 2450.0f
 
 #define NUM_AMOSTRAS 35          // disparos por leitura
 #define MIN_AMOSTRAS_VALIDAS 20  // menos ecos que isso: leitura descartada
@@ -78,6 +91,7 @@ RTC_DATA_ATTR static uint8_t apBssid[6] = {0};
 
 static bool acordouDoSono = false;
 static float temperaturaChip = NAN;  // so valida ao acordar do deep sleep
+static float temperaturaAr = NAN;    // NAN: termistor ausente ou com defeito
 
 // Relogio que continua contando durante o deep sleep (sem data real).
 static int64_t agoraS()
@@ -85,6 +99,24 @@ static int64_t agoraS()
     struct timeval tv;
     gettimeofday(&tv, nullptr);
     return tv.tv_sec;
+}
+
+static float lerTemperaturaAr()
+{
+    uint32_t soma = 0;
+    for (uint8_t i = 0; i < NTC_AMOSTRAS; i++) {
+        soma += analogReadMilliVolts(NTC_PIN);
+        delayMicroseconds(200);
+    }
+    float mv = (float)soma / NTC_AMOSTRAS;
+    if (mv < NTC_MIN_MV || mv > NTC_MAX_MV) {
+        Serial.printf("Termistor sem leitura valida (%.0f mV)\n", mv);
+        return NAN;
+    }
+    float r = NTC_R_SERIE * mv / (NTC_ALIMENTACAO_MV - mv);
+    float t = 1.0f / (1.0f / 298.15f + logf(r / NTC_R25) / NTC_B) - 273.15f;
+    Serial.printf("Temperatura do ar: %.2f C (%.0f mV, %.0f ohms)\n", t, mv, r);
+    return t;
 }
 
 static uint32_t pulseMicros()
@@ -330,6 +362,9 @@ static bool enviarLeitura(float distanciaCm)
     if (!isnan(temperaturaChip)) {
         body += ",\"chip_temp_c\":" + String(temperaturaChip, 1);
     }
+    if (!isnan(temperaturaAr)) {
+        body += ",\"air_temp_c\":" + String(temperaturaAr, 2);
+    }
     body += "}";
 #if defined(USE_HTTPS)
     WiFiClientSecure cliente;
@@ -405,6 +440,7 @@ void setup()
 
 void loop()
 {
+    temperaturaAr = lerTemperaturaAr();
     float distanciaCm = distanciaMediaCentralCm();
     bool valida = distanciaCm >= 0.0f;
     if (!valida) {

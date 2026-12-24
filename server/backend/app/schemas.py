@@ -12,11 +12,14 @@ class LoginInput(BaseModel):
 
 
 class ReadingInput(BaseModel):
-    # Distancia medida pelo HC-SR04 entre o sensor e o espelho da agua (cm).
+    # Distancia medida pelo HC-SR04 entre o sensor e o espelho da agua (cm),
+    # calculada com a velocidade do som a 20 °C.
     # O servidor converte para nivel usando a altura configurada.
     distance_cm: float = Field(gt=0, le=520)
     # Temperatura do chip ao acordar do deep sleep; so para observacao.
     chip_temp_c: float | None = Field(default=None, ge=-40, le=125)
+    # Termistor no ar da cisterna; corrige a velocidade do som.
+    air_temp_c: float | None = Field(default=None, ge=-40, le=125)
 
 
 class SettingsInput(BaseModel):
@@ -26,6 +29,7 @@ class SettingsInput(BaseModel):
     max_level_cm: float = Field(allow_inf_nan=False)
     capacity_liters: float | None = Field(default=None, allow_inf_nan=False)
     stale_minutes: int
+    air_temp_offset_c: float = Field(default=0.0, allow_inf_nan=False)
 
 
 class SettingsResponse(SettingsInput):
@@ -41,6 +45,7 @@ class LevelResponse(BaseModel):
     volume_liters: float | None = None
     sensor_height_cm: float
     chip_temp_c: float | None = None
+    air_temp_c: float | None = None
     measured_at: datetime
     received_at: datetime
 
